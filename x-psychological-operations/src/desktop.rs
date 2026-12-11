@@ -34,6 +34,10 @@
 //!    writes its cookies down. The agent's profile is then kept: see
 //!    [`profile`](crate::profile). The console's profile is removed
 //!    once the X App is saved.
+//! 9. **The program is not the container's first process.** A browser
+//!    leaves processes behind it when it ends, which only the first
+//!    process can clear away, and this program does not: the image
+//!    runs it beneath `tini`, which does.
 
 use std::io::Write as _;
 use std::process::Stdio;
@@ -121,7 +125,10 @@ pub fn started_with(shown: &Shown) -> Vec<String> {
         "--disable-background-networking",
         "--disable-component-update",
         "--disable-sync",
-        "--disable-features=SpareRendererForSitePerProcess,BackForwardCache,Translate,MediaRouter",
+        // No renderer kept warm, no page kept for Back, no process of
+        // its own for sound, and none for the address bar's list:
+        // measured, the last two are 54 MB between them.
+        "--disable-features=SpareRendererForSitePerProcess,BackForwardCache,Translate,MediaRouter,AudioServiceOutOfProcess,WebUIOmniboxPopup",
         "--disk-cache-size=67108864",
         "--window-position=0,0",
         "--window-size=1280,800",
@@ -319,6 +326,8 @@ async fn session(state: &State) -> Result<(), String> {
                 }
                 tokio::time::sleep(wait).await;
                 if wanted.profile == PROFILE {
+                    // Rule 8: the console's profile is not kept past the X App's saving.
+                    let _ = tokio::fs::remove_dir_all(CONSOLE_PROFILE).await;
                     crate::profile::restored(state).await;
                 }
                 match program(BROWSER).args(started_with(&wanted)).spawn() {
@@ -400,6 +409,7 @@ mod tests {
     fn the_browser_is_started_with_its_profile_its_address_and_its_control_port() {
         let arguments = started_with(&shown(Mode::XApp));
         assert_eq!(arguments.last().map(String::as_str), Some("https://console.x.com/"));
+        assert!(arguments.iter().any(|argument| argument.starts_with("--disable-features=") && argument.contains("AudioServiceOutOfProcess") && argument.contains("WebUIOmniboxPopup")));
         for needed in ["--no-sandbox", "--user-data-dir=/root/x-app", "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=9222", "--password-store=basic", "--disable-gpu"] {
             assert!(arguments.iter().any(|argument| argument == needed), "{needed}");
         }

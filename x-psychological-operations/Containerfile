@@ -40,10 +40,11 @@ FROM docker.io/library/alpine@sha256:28bd5fe8b56d1bd048e5babf5b10710ebe0bae67db8
 #   novnc             the web client the page shows the display with
 #   font-noto*        what X's pages are written in, emoji and CJK too
 #   tar               GNU tar, which the browser's profile is packed with
+#   tini              the container's first process: see the entrypoint
 #
 # No websockify and no session bus: the program bridges the display's
 # connection itself, and the browser needs no bus.
-RUN apk add --no-cache tigervnc openbox chromium novnc font-noto font-noto-emoji font-noto-cjk tar
+RUN apk add --no-cache tigervnc openbox chromium novnc font-noto font-noto-emoji font-noto-cjk tar tini
 
 # The browser's window is opened maximized and with no frame, so it
 # fills the display and follows it when the page resizes it. A window
@@ -66,4 +67,6 @@ COPY x-psychological-operations/.diverge /.diverge
 # names. Nothing is exposed: the proxy is the only thing that dials
 # it, and it is beside it.
 
-ENTRYPOINT ["/usr/local/bin/x-psychological-operations"]
+# Beneath `tini`: a browser leaves processes behind it when it ends,
+# which only a container's first process can clear away.
+ENTRYPOINT ["/sbin/tini", "--", "/usr/local/bin/x-psychological-operations"]
