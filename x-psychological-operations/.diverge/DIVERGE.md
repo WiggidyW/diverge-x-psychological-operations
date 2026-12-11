@@ -10,19 +10,12 @@
     "type": "object",
     "properties": {
       "structured_decision_agents": {
-        "description": "The agents of this daemon a psyop's stage may ask, to rank its\nposts: a reach over the daemon's agents, as a grant's `within`\nstates one. `\"any\"`, `{\"agents\": [{\"template\": …, \"index\":\n…}]}`, or tags, as `{\"any_tags\": [\"structured-decisions\"]}`. The\ntool may send those agents a structured decision, and list\nthem, and no others of this daemon.",
+        "description": "The agents of this daemon a psyop's stage may ask, to rank its\nposts: a reach over the daemon's agents, as a grant's `within`\nstates one. `\"any\"`, `{\"agents\": [{\"template\": …, \"index\":\n…}]}`, or tags, as `{\"any_tags\": [\"structured-decisions\"]}`. The\ntool may send those agents a structured decision, and list\nthem, and no others of this daemon. A list of none,\n`{\"agents\": []}`, reaches none.",
         "$ref": "#/$defs/AgentsWithin"
       },
       "structured_decision_daemons": {
-        "description": "The other daemons whose agents a psyop's stage may ask as well:\na reach over this daemon's records of them, as a grant's\n`within` states one. `\"any\"`, `{\"ids\": […]}`, or tags of the\nrecords, as `{\"any_tags\": [\"judges\"]}`. The tool may relay to\nthose daemons, and list them: whichever agents one of them lets\nit list may be asked, through that daemon. Absent, a stage asks\nagents of this daemon alone.",
-        "anyOf": [
-          {
-            "$ref": "#/$defs/Reach_DaemonsListed"
-          },
-          {
-            "type": "null"
-          }
-        ]
+        "description": "The other daemons whose agents a psyop's stage may ask as well:\na reach over this daemon's records of them, as a grant's\n`within` states one. `\"any\"`, `{\"ids\": […]}`, or tags of the\nrecords, as `{\"any_tags\": [\"judges\"]}`. The tool may relay to\nthose daemons, and list them: whichever agents one of them lets\nit list may be asked, through that daemon. A list of none,\n`{\"ids\": []}`, reaches none: a stage then asks agents of this\ndaemon alone.",
+        "$ref": "#/$defs/Reach_DaemonsListed"
       },
       "quota_usd": {
         "description": "The most the agent may spend at X in any 24 hours, in US\ndollars: more than 0. What a call costs is counted by X's price\nlist, and a call the rest of this would not cover is refused.",
@@ -40,6 +33,7 @@
     "additionalProperties": false,
     "required": [
       "structured_decision_agents",
+      "structured_decision_daemons",
       "quota_usd",
       "requests"
     ],
@@ -527,9 +521,12 @@
 # X-Psychological-Operations
 
 The tool an agent reads and writes on X with, and gathers and ranks
-posts with. Source:
-[github.com/WiggidyW/diverge-x-psychological-operations](https://github.com/WiggidyW/diverge-x-psychological-operations).
-It is not X's, and X does not endorse it.
+posts with. It is not X's, and X does not endorse it.
+
+| | |
+|---|---|
+| **Source** | [github.com/WiggidyW/diverge-x-psychological-operations](https://github.com/WiggidyW/diverge-x-psychological-operations) |
+| **Image** | [`registry.diverge.network/ronald/x-psychological-operations`](https://diverge.network/registry/ronald/x-psychological-operations) |
 
 An agent's tool is one X account. Through it the agent reads X and
 writes to it, within a quota of dollars, and makes **psyops**:
@@ -568,13 +565,15 @@ It is a dependency tool. An agent's image declares it:
 - **`structured_decision_agents`** is which agents of this daemon a
   psyop's stage may ask to rank: a reach over the daemon's agents, as
   a grant's `within` states one. `"any"`, `{"agents": [{"template":
-  …, "index": …}]}`, or tags.
+  …, "index": …}]}`, or tags. It is required, and a list of none,
+  `{"agents": []}`, reaches none.
 - **`structured_decision_daemons`** is which other daemons' agents a
   stage may ask as well: a reach over this daemon's records of them,
   as a grant's `within` states one. `"any"`, `{"ids": […]}`, or tags
-  of the records. It is optional: absent, a stage asks agents of this
-  daemon alone. Whichever agents one of those daemons lists to the
-  account its record names may be asked, through `relay`.
+  of the records. It is required, and a list of none, `{"ids": []}`,
+  reaches none: a stage then asks agents of this daemon alone.
+  Whichever agents one of those daemons lists to the account its
+  record names may be asked, through `relay`.
 - **`quota_usd`** is the most the agent may spend at X in any 24
   hours, in US dollars. It is required, and more than 0.
 - **`requests`** is whom the tool may ask to set it up: a list, each
@@ -1132,7 +1131,7 @@ has the frontend open.
 
 Of the daemon, one grant over the agents `structured_decision_agents`
 reaches, one over the daemons `structured_decision_daemons` reaches,
-where the template gives it, and one for each of `requests`:
+and one for each of `requests`:
 
 ```json
 { "agents": { "actions": ["message", "list"], "within": { "any_tags": ["structured-decisions"] } } }

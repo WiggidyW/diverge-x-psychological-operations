@@ -7,7 +7,7 @@ use tokio::sync::{Notify, watch};
 
 use diverge_sdk::container_proxy::inside::Client;
 use diverge_sdk::daemon::key;
-use diverge_sdk::shared::permission::agents;
+use diverge_sdk::shared::permission::{Reach, agents, daemons};
 
 use crate::arguments::Mills;
 use crate::asks::Asks;
@@ -28,11 +28,18 @@ pub struct Own {
     pub template: String,
     /// The agents a psyop's stage may name.
     pub structured_decision_agents: agents::Within,
-    /// The other daemons whose agents it may ask as well, where the
-    /// template names any.
-    pub structured_decision_daemons: Option<diverge_sdk::shared::permission::Reach<diverge_sdk::shared::permission::daemons::Listed>>,
+    /// The other daemons whose agents it may ask as well.
+    pub structured_decision_daemons: Reach<daemons::Listed>,
     /// The most the agent may spend at X in any 24 hours.
     pub quota: Mills,
+}
+
+impl Own {
+    /// Whether its template reaches any other daemon: a list of none
+    /// reaches none, and no daemon is then asked for its agents.
+    pub fn others(&self) -> bool {
+        !matches!(&self.structured_decision_daemons, Reach::Listed(listed) if listed.ids.is_empty())
+    }
 }
 
 /// The container's own: its client of the proxy beside it, its two
@@ -137,7 +144,7 @@ pub fn block_on(test: impl Future<Output = ()>) {
 /// quota of one dollar.
 #[cfg(test)]
 fn own() -> Own {
-    Own { agent: serde_json::from_value(serde_json::json!({ "template": "9f2c", "index": 0, "name": "alice" })).expect("an agent"), template: "77aa".to_string(), structured_decision_agents: serde_json::from_value(serde_json::json!({ "any_tags": ["structured-decisions"] })).expect("a reach"), structured_decision_daemons: None, quota: 1000 }
+    Own { agent: serde_json::from_value(serde_json::json!({ "template": "9f2c", "index": 0, "name": "alice" })).expect("an agent"), template: "77aa".to_string(), structured_decision_agents: serde_json::from_value(serde_json::json!({ "any_tags": ["structured-decisions"] })).expect("a reach"), structured_decision_daemons: serde_json::from_value(serde_json::json!({ "ids": [] })).expect("a reach"), quota: 1000 }
 }
 
 /// A test's pace: what takes seconds takes hundredths of one.

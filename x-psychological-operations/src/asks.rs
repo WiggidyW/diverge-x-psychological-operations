@@ -192,7 +192,7 @@ mod tests {
 
     #[test]
     fn the_link_names_the_tool_by_its_template_and_its_agent() {
-        let own = Own { agent: serde_json::from_value(serde_json::json!({ "template": "9f2c", "index": 3, "name": "alice" })).expect("an agent"), template: "77aa".to_string(), structured_decision_agents: serde_json::from_value(serde_json::json!("any")).expect("a reach"), structured_decision_daemons: None, quota: 1000 };
+        let own = Own { agent: serde_json::from_value(serde_json::json!({ "template": "9f2c", "index": 3, "name": "alice" })).expect("an agent"), template: "77aa".to_string(), structured_decision_agents: serde_json::from_value(serde_json::json!("any")).expect("a reach"), structured_decision_daemons: serde_json::from_value(serde_json::json!({ "ids": [] })).expect("a reach"), quota: 1000 };
         assert_eq!(frontend(&own).as_deref(), Some("diverge://dependency-tools/77aa/9f2c/3/frontend"));
     }
 }

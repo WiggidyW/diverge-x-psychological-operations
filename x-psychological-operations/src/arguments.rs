@@ -20,17 +20,18 @@ pub struct Arguments {
     /// states one. `"any"`, `{"agents": [{"template": …, "index":
     /// …}]}`, or tags, as `{"any_tags": ["structured-decisions"]}`. The
     /// tool may send those agents a structured decision, and list
-    /// them, and no others of this daemon.
+    /// them, and no others of this daemon. A list of none,
+    /// `{"agents": []}`, reaches none.
     pub structured_decision_agents: agents::Within,
     /// The other daemons whose agents a psyop's stage may ask as well:
     /// a reach over this daemon's records of them, as a grant's
     /// `within` states one. `"any"`, `{"ids": […]}`, or tags of the
     /// records, as `{"any_tags": ["judges"]}`. The tool may relay to
     /// those daemons, and list them: whichever agents one of them lets
-    /// it list may be asked, through that daemon. Absent, a stage asks
-    /// agents of this daemon alone.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub structured_decision_daemons: Option<Reach<daemons::Listed>>,
+    /// it list may be asked, through that daemon. A list of none,
+    /// `{"ids": []}`, reaches none: a stage then asks agents of this
+    /// daemon alone.
+    pub structured_decision_daemons: Reach<daemons::Listed>,
     /// The most the agent may spend at X in any 24 hours, in US
     /// dollars: more than 0. What a call costs is counted by X's price
     /// list, and a call the rest of this would not cover is refused.
@@ -118,32 +119,36 @@ mod tests {
 
     #[test]
     fn the_arguments_are_read() {
-        let arguments: Arguments = serde_json::from_str(r#"{"structured_decision_agents":{"any_tags":["structured-decisions"]},"quota_usd":2.5,"requests":[{"accounts":{"actions":["request"],"within":"any"}},{"agents":{"actions":["request"],"within":{"any_tags":["oncall"]}}}]}"#).expect("the arguments");
+        let arguments: Arguments = serde_json::from_str(r#"{"structured_decision_agents":{"any_tags":["structured-decisions"]},"structured_decision_daemons":{"ids":[]},"quota_usd":2.5,"requests":[{"accounts":{"actions":["request"],"within":"any"}},{"agents":{"actions":["request"],"within":{"any_tags":["oncall"]}}}]}"#).expect("the arguments");
         let grants: Vec<Grant> = arguments.requests.iter().cloned().map(Grant::from).collect();
         assert_eq!(serde_json::to_value(&grants).expect("JSON"), serde_json::json!([{ "accounts": { "actions": ["request"], "within": "any" } }, { "agents": { "actions": ["request"], "within": { "any_tags": ["oncall"] } } }]));
         assert_eq!(arguments.quota(), Ok(2500));
         assert_eq!(serde_json::to_value(&arguments.structured_decision_agents).expect("JSON"), serde_json::json!({ "any_tags": ["structured-decisions"] }));
         // The other daemons are optional, and a reach as a grant states one.
-        assert_eq!(arguments.structured_decision_daemons, None);
+        assert_eq!(serde_json::to_value(&arguments.structured_decision_daemons).expect("JSON"), serde_json::json!({ "ids": [] }));
+        // Both reaches are required, and either may be a list of none.
+        assert!(serde_json::from_str::<Arguments>(r#"{"structured_decision_agents":"any","quota_usd":1,"requests":[]}"#).is_err());
+        assert!(serde_json::from_str::<Arguments>(r#"{"structured_decision_daemons":"any","quota_usd":1,"requests":[]}"#).is_err());
+        assert!(serde_json::from_str::<Arguments>(r#"{"structured_decision_agents":{"agents":[]},"structured_decision_daemons":{"ids":[]},"quota_usd":1,"requests":[]}"#).is_ok());
         for daemons in [r#""any""#, r#"{"ids":["3xK9"]}"#, r#"{"any_tags":["judges"]}"#] {
             let given = format!(r#"{{"structured_decision_agents":"any","structured_decision_daemons":{daemons},"quota_usd":1,"requests":[]}}"#);
             let arguments: Arguments = serde_json::from_str(&given).expect("the arguments");
             assert_eq!(serde_json::to_value(&arguments.structured_decision_daemons).expect("JSON"), serde_json::from_str::<serde_json::Value>(daemons).expect("JSON"), "{daemons}");
         }
-        assert_eq!(serde_json::from_str::<Arguments>(r#"{"structured_decision_agents":"any","quota_usd":0.005,"requests":[]}"#).expect("the arguments").quota(), Ok(5));
+        assert_eq!(serde_json::from_str::<Arguments>(r#"{"structured_decision_agents":"any","structured_decision_daemons":{"ids":[]},"quota_usd":0.005,"requests":[]}"#).expect("the arguments").quota(), Ok(5));
         // Each is required, and nothing else is taken.
-        assert!(serde_json::from_str::<Arguments>(r#"{"structured_decision_agents":"any","requests":[]}"#).is_err());
+        assert!(serde_json::from_str::<Arguments>(r#"{"structured_decision_agents":"any","structured_decision_daemons":{"ids":[]},"requests":[]}"#).is_err());
         assert!(serde_json::from_str::<Arguments>(r#"{"quota_usd":1,"requests":[]}"#).is_err());
-        assert!(serde_json::from_str::<Arguments>(r#"{"structured_decision_agents":"any","quota_usd":1}"#).is_err());
-        assert!(serde_json::from_str::<Arguments>(r#"{"structured_decision_agents":"any","quota_usd":1,"requests":[],"writes":"free"}"#).is_err());
+        assert!(serde_json::from_str::<Arguments>(r#"{"structured_decision_agents":"any","structured_decision_daemons":{"ids":[]},"quota_usd":1}"#).is_err());
+        assert!(serde_json::from_str::<Arguments>(r#"{"structured_decision_agents":"any","structured_decision_daemons":{"ids":[]},"quota_usd":1,"requests":[],"writes":"free"}"#).is_err());
         // Only a request may be asked for.
-        assert!(serde_json::from_str::<Arguments>(r#"{"structured_decision_agents":"any","quota_usd":1,"requests":[{"accounts":{"actions":["list"],"within":"any"}}]}"#).is_err());
+        assert!(serde_json::from_str::<Arguments>(r#"{"structured_decision_agents":"any","structured_decision_daemons":{"ids":[]},"quota_usd":1,"requests":[{"accounts":{"actions":["list"],"within":"any"}}]}"#).is_err());
     }
 
     #[test]
     fn a_quota_is_more_than_nothing() {
         for quota in ["0", "-1", "0.0001"] {
-            let arguments: Arguments = serde_json::from_str(&format!(r#"{{"structured_decision_agents":"any","quota_usd":{quota},"requests":[]}}"#)).expect("the arguments");
+            let arguments: Arguments = serde_json::from_str(&format!(r#"{{"structured_decision_agents":"any","structured_decision_daemons":{{"ids":[]}},"quota_usd":{quota},"requests":[]}}"#)).expect("the arguments");
             assert!(arguments.quota().expect_err("refused").contains("from 0.001"), "{quota}");
         }
     }

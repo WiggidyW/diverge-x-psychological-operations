@@ -382,7 +382,7 @@ pub async fn set(state: &State, name: &str, psyop: Psyop, now: DateTime<Utc>) ->
     // Rule 2: who its agents are.
     let asked: Vec<&Whom> = psyop.stages.iter().filter_map(|stage| stage.agent.as_ref()).collect();
     if !asked.is_empty() {
-        let reached = state.decisions.structured_decision_agents(&state.client, state.own()?.structured_decision_daemons.is_some()).await?;
+        let reached = state.decisions.structured_decision_agents(&state.client, state.own()?.others()).await?;
         if let Some(stranger) = asked.into_iter().find(|agent| !reached.agents.iter().any(|known| known.is(agent))) {
             let unreached = if reached.unreached.is_empty() { String::new() } else { format!(". Some daemons could not be asked for their agents: {}", reached.unreached.join("; ")) };
             return Err(format!("a stage names the agent {}, which is not one of this tool's structured decision agents: `list_structured_decision_agents` answers who can be named{unreached}", serde_json::to_string(stranger).unwrap_or_default()));
@@ -470,7 +470,7 @@ pub async fn remove(state: &State, name: &str) -> Result<Value, String> {
 /// the daemons have them now: this daemon's first, and then each
 /// other daemon's.
 pub async fn structured_decision_agents(state: &State, asked: Asked<'_>) -> Result<Value, String> {
-    let reached = state.decisions.structured_decision_agents(&state.client, state.own()?.structured_decision_daemons.is_some()).await?;
+    let reached = state.decisions.structured_decision_agents(&state.client, state.own()?.others()).await?;
     // An agent's place in the list: its daemon's route, its template, its index.
     let place = |known: &StructuredDecisionAgent| (routed(known.relay.as_ref()), known.template.clone(), known.index);
     let mut all = reached.agents;

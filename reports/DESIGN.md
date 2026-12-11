@@ -102,11 +102,13 @@ on the operator's machine.
 
 - **`structured_decision_agents`** says which agents of this daemon
   the tool may send a structured decision to: a reach over agents, by
-  tags or by a list. A pipeline's stage names one of them.
+  tags or by a list. A pipeline's stage names one of them. It is
+  required, and a list of none reaches none.
 - **`structured_decision_daemons`** says which other daemons' agents
   it may ask as well: a reach over this daemon's records of them. It
-  is optional. The request is relayed, and the other daemon judges it
-  as the account its record names.
+  is required, and a list of none, `{"ids": []}`, reaches none. The
+  request is relayed, and the other daemon judges it as the account
+  its record names.
 - **`quota_usd`** is how many US dollars the agent may spend at X in
   any 24 hours. It is required, so that nobody spends by leaving it
   out. See [the quota](#the-quota).
@@ -118,7 +120,7 @@ on the operator's machine.
 
 - To send a message to, and to list, the agents `structured_decision_agents` reaches.
 - To relay to, and to list, the daemons `structured_decision_daemons`
-  reaches, where the template gives it.
+  reaches.
 - To make a request of whoever `requests` reach.
 
 Nothing else: the tool sends its own agent no message.
