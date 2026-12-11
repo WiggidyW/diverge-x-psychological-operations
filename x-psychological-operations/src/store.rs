@@ -163,6 +163,8 @@ pub async fn fresh(what: &str) -> Option<String> {
     let url = std::env::var("X_TEST_POSTGRES").ok()?;
     let admin = PgPool::connect(&format!("{url}/postgres")).await.expect("the server");
     let name = format!("x_{what}_{}", std::process::id());
+    // An earlier run's, where the system gave this run that one's id.
+    sqlx::query(sqlx::AssertSqlSafe(format!("drop database if exists {name} with (force)"))).execute(&admin).await.expect("no database");
     sqlx::query(sqlx::AssertSqlSafe(format!("create database {name}"))).execute(&admin).await.expect("a database");
     Some(format!("{url}/{name}"))
 }
