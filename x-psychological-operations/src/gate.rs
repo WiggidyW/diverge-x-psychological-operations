@@ -39,6 +39,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 use sqlx::{Connection as _, PgConnection, Row as _};
+use tokio::sync::Notify;
 use tokio::time::Instant;
 
 use crate::asks::{self, Ended, Standing};
@@ -62,6 +63,11 @@ pub enum Mode {
     Account,
     /// It lacks nothing: rule 4.
     Idle,
+    /// It lacks nothing, and a psyop's gather waits for a person to
+    /// scroll X's For You feed and save posts from it: see
+    /// [`scroll`](crate::scroll). It is the gather that puts the tool
+    /// in this mode, and takes it out.
+    Scroll,
 }
 
 /// How often the gate looks, and asks again: rule 5.
@@ -147,8 +153,8 @@ async fn met(state: &State, need: Need) -> Result<bool, String> {
 }
 
 /// Wait for one of: a request's end, the time to look again, or being
-/// told something was saved.
-async fn waited(state: &State, standing: &mut Option<Standing>) -> Option<Ended> {
+/// told to look at once.
+async fn waited(state: &State, standing: &mut Option<Standing>, told: &Notify) -> Option<Ended> {
     let heard = async {
         match standing.as_mut() {
             Some(standing) => asks::heard(standing).await,
@@ -158,7 +164,53 @@ async fn waited(state: &State, standing: &mut Option<Standing>) -> Option<Ended>
     tokio::select! {
         ended = heard => Some(ended),
         () = tokio::time::sleep(state.pace.every) => None,
-        () = state.kick.notified() => None,
+        () = told.notified() => None,
+    }
+}
+
+/// A request kept standing, a pass at a time: rule 5. Whoever keeps
+/// it looks, each pass, at whether what it asks for is there, and
+/// ends it when it is, or when the asking is to stop.
+pub struct Asking {
+    standing: Option<Standing>,
+    /// When a request may next be made.
+    from: Instant,
+}
+
+impl Asking {
+    /// A request not made yet.
+    pub fn begun() -> Asking {
+        Asking { standing: None, from: Instant::now() }
+    }
+
+    /// One pass: the request of `text` is made where none stands and
+    /// one may be, and then waited on, until it ends, the time to
+    /// look again comes, or `told` is told.
+    pub async fn pass(&mut self, state: &State, text: &str, told: &Notify) {
+        if self.standing.is_none() && Instant::now() >= self.from {
+            self.standing = state.asks.ask(&state.client, text).await;
+            if self.standing.is_none() {
+                self.from = Instant::now() + state.pace.later;
+            }
+        }
+        match waited(state, &mut self.standing, told).await {
+            None => {}
+            Some(Ended::Answered) => {
+                self.standing = None;
+                self.from = Instant::now() + state.pace.again;
+            }
+            Some(Ended::Over) => {
+                self.standing = None;
+                self.from = Instant::now() + state.pace.later;
+            }
+        }
+    }
+
+    /// The asking ended: a request that stands is withdrawn.
+    pub async fn ended(self) {
+        if let Some(standing) = self.standing {
+            asks::withdraw(standing).await;
+        }
     }
 }
 
@@ -167,9 +219,7 @@ async fn waited(state: &State, standing: &mut Option<Standing>) -> Option<Ended>
 async fn stood(state: &State, need: Need, mut lock: Option<&mut Lock>) -> Result<(), String> {
     let own = state.own()?;
     let text = text(need == Need::App, own.agent.name.as_deref(), asks::frontend(own).as_deref());
-    let mut standing: Option<Standing> = None;
-    // When a request may next be made.
-    let mut from = Instant::now();
+    let mut asking = Asking::begun();
     let outcome = loop {
         match met(state, need).await {
             Ok(true) => break Ok(()),
@@ -183,28 +233,9 @@ async fn stood(state: &State, need: Need, mut lock: Option<&mut Lock>) -> Result
         {
             break Err("the image's lock was lost while this tool asked for the X App".to_string());
         }
-        if standing.is_none() && Instant::now() >= from {
-            standing = state.asks.ask(&state.client, &text).await;
-            if standing.is_none() {
-                from = Instant::now() + state.pace.later;
-            }
-        }
-        // Rule 5.
-        match waited(state, &mut standing).await {
-            None => {}
-            Some(Ended::Answered) => {
-                standing = None;
-                from = Instant::now() + state.pace.again;
-            }
-            Some(Ended::Over) => {
-                standing = None;
-                from = Instant::now() + state.pace.later;
-            }
-        }
+        asking.pass(state, &text, &state.kick).await;
     };
-    if let Some(standing) = standing {
-        asks::withdraw(standing).await;
-    }
+    asking.ended().await;
     outcome
 }
 
@@ -246,8 +277,15 @@ async fn pass(state: &State) -> Result<(), String> {
         state.mode.send_replace(Mode::Account);
         stood(state, Need::Account, None).await?;
     }
-    // Rule 4.
-    state.mode.send_replace(Mode::Idle);
+    // Rule 4. A tool that is scrolled for lacks nothing either, and is
+    // left as it is.
+    state.mode.send_if_modified(|mode| {
+        let changes = *mode != Mode::Scroll && *mode != Mode::Idle;
+        if changes {
+            *mode = Mode::Idle;
+        }
+        changes
+    });
     state.kick.notified().await;
     Ok(())
 }

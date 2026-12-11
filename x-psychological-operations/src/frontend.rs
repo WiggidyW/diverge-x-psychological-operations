@@ -73,6 +73,7 @@ pub fn routes() -> Router<Shared> {
         .route("/frontend/approve", post(approve))
         .route("/frontend/done", post(done))
         .route("/frontend/again", post(again))
+        .route("/frontend/save", post(save))
         .nest_service("/frontend/novnc", ServeDir::new(NOVNC))
 }
 
@@ -89,6 +90,7 @@ pub async fn status(State(state): State<Shared>) -> Json<Value> {
             let (approved, failed) = state.signing.stands();
             status["account"] = json!({ "approved": approved, "failed": failed });
         }
+        Mode::Scroll => status["scroll"] = json!(crate::scroll::shown(&state).await),
         Mode::Starting | Mode::Waiting | Mode::Idle => {}
     }
     Json(status)
@@ -146,6 +148,14 @@ pub async fn again(State(state): State<Shared>) -> Acted {
     state.signing.forget();
     let _ = desktop::go(desktop::SIGN_IN).await;
     Ok(Json(json!({})))
+}
+
+/// `POST /frontend/save`: the posts on the page the browser is at are
+/// saved for the psyop that waits for them. Rule 2: nothing is saved
+/// but when a person asks.
+pub async fn save(State(state): State<Shared>) -> Acted {
+    during(&state, Mode::Scroll)?;
+    crate::scroll::saved(&state, Utc::now()).await.map(Json).map_err(|why| refused(StatusCode::BAD_REQUEST, why))
 }
 
 /// `GET /frontend/vnc`: the display's VNC connection, as a WebSocket.
@@ -255,7 +265,7 @@ mod tests {
             let Some((state, fake)) = faked("frontend_status").await else { return };
             seed(&state, true, None).await;
             // Rule 3: with an App there, nothing of it is stated in any mode.
-            for mode in [Mode::Starting, Mode::Waiting, Mode::XApp, Mode::Account, Mode::Idle] {
+            for mode in [Mode::Starting, Mode::Waiting, Mode::XApp, Mode::Account, Mode::Idle, Mode::Scroll] {
                 state.mode.send_replace(mode);
                 let Json(status) = status(State(state.clone())).await;
                 let text = status.to_string();
@@ -292,9 +302,14 @@ mod tests {
                 state.mode.send_replace(mode);
                 assert_eq!(said(x_app(State(state.clone()), pasted()).await).0, 409, "{mode:?}");
             }
-            for mode in [Mode::Starting, Mode::Waiting, Mode::XApp, Mode::Idle] {
+            for mode in [Mode::Starting, Mode::Waiting, Mode::XApp, Mode::Idle, Mode::Scroll] {
                 state.mode.send_replace(mode);
                 assert_eq!((said(approve(State(state.clone())).await).0, said(done(State(state.clone())).await).0, said(again(State(state.clone())).await).0), (409, 409, 409), "{mode:?}");
+            }
+            // A Save is taken only while a psyop is scrolled for.
+            for mode in [Mode::Starting, Mode::Waiting, Mode::XApp, Mode::Account, Mode::Idle] {
+                state.mode.send_replace(mode);
+                assert_eq!(said(save(State(state.clone())).await).0, 409, "{mode:?}");
             }
             let image = state.store.image(&state.client).await.expect("the database");
             assert_eq!(credentials::app(image).await, Ok(None));

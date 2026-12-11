@@ -41,9 +41,10 @@ pub enum Standing {
     /// One the daemon holds: what it says of it, and what withdraws
     /// it.
     Daemon(create::client::execute::ExecuteStream, Cancel),
-    /// One a test's fake holds.
+    /// One a test's fake holds: how it ends, and what marks it
+    /// withdrawn when it is let go.
     #[cfg(test)]
-    Fake(tokio::sync::mpsc::UnboundedReceiver<Ended>, std::sync::Arc<fake::Fake>, usize),
+    Fake(tokio::sync::mpsc::UnboundedReceiver<Ended>, #[expect(dead_code, reason = "held for what letting go of it does")] fake::Held),
 }
 
 /// Rule 3: the link to the tool's frontend, as text.
@@ -93,7 +94,7 @@ pub async fn heard(standing: &mut Standing) -> Ended {
             }
         },
         #[cfg(test)]
-        Standing::Fake(events, _, _) => events.recv().await.unwrap_or(Ended::Over),
+        Standing::Fake(events, _) => events.recv().await.unwrap_or(Ended::Over),
     }
 }
 
@@ -103,8 +104,9 @@ pub async fn withdraw(standing: Standing) {
         Standing::Daemon(_, cancel) => {
             let _ = cancel.cancel().await;
         }
+        // Let go, which is what withdraws it: see `fake::Held`.
         #[cfg(test)]
-        Standing::Fake(_, fake, at) => fake.made.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[at].withdrawn = true,
+        Standing::Fake(..) => {}
     }
 }
 
@@ -118,13 +120,23 @@ pub mod fake {
 
     use super::*;
 
+    /// A request the fake holds. Letting go of it withdraws it, as
+    /// letting go of the daemon's does.
+    pub struct Held(Arc<Fake>, usize);
+
+    impl Drop for Held {
+        fn drop(&mut self) {
+            self.0.made.lock().unwrap_or_else(PoisonError::into_inner)[self.1].withdrawn = true;
+        }
+    }
+
     /// One request the fake was asked to make.
     pub struct Made {
         /// Its text.
         pub text: String,
         /// Where the test says how it ends.
         pub ends: mpsc::UnboundedSender<Ended>,
-        /// Whether it was withdrawn.
+        /// Whether it was withdrawn, or let go of, which is the same.
         pub withdrawn: bool,
     }
 
@@ -147,7 +159,7 @@ pub mod fake {
             let (ends, events) = mpsc::unbounded_channel();
             let mut made = self.made.lock().unwrap_or_else(PoisonError::into_inner);
             made.push(Made { text: text.to_string(), ends, withdrawn: false });
-            Some(Standing::Fake(events, Arc::clone(self), made.len() - 1))
+            Some(Standing::Fake(events, Held(Arc::clone(self), made.len() - 1)))
         }
 
         /// The texts of the requests made so far.

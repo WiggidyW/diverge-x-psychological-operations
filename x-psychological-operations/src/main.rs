@@ -26,6 +26,7 @@ mod credentials;
 mod daemon;
 mod decisions;
 mod desktop;
+mod feed;
 mod frontend;
 mod gate;
 mod gather;

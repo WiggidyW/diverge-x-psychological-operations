@@ -52,6 +52,7 @@ use serde::Serialize;
 use serde_json::Value;
 use tokio::process::{Child, Command};
 use tokio::sync::watch;
+use tokio_tungstenite::tungstenite::Message;
 
 use crate::gate::Mode;
 use crate::state::{Shared, State};
@@ -107,7 +108,8 @@ pub fn shown(mode: Mode) -> Option<Shown> {
     match mode {
         Mode::XApp => Some(Shown { profile: CONSOLE_PROFILE, address: CONSOLE }),
         Mode::Account => Some(Shown { profile: PROFILE, address: SIGN_IN }),
-        Mode::Idle => Some(Shown { profile: PROFILE, address: HOME }),
+        // Scrolled for, it is what it is when idle, so nothing reloads.
+        Mode::Idle | Mode::Scroll => Some(Shown { profile: PROFILE, address: HOME }),
         Mode::Starting | Mode::Waiting => None,
     }
 }
@@ -167,11 +169,20 @@ pub struct Desktop {
     /// How many people have the frontend open.
     pub viewers: watch::Sender<usize>,
     status: RwLock<Status>,
+    /// The page the browser is at, in a test: what [`Desktop::page`]
+    /// answers in the browser's place.
+    #[cfg(test)]
+    pub shows: std::sync::Mutex<Option<String>>,
 }
 
 impl Default for Desktop {
     fn default() -> Desktop {
-        Desktop { viewers: watch::Sender::new(0), status: RwLock::new(Status { display: false, browser: "stopped", detail: None }) }
+        Desktop {
+            viewers: watch::Sender::new(0),
+            status: RwLock::new(Status { display: false, browser: "stopped", detail: None }),
+            #[cfg(test)]
+            shows: std::sync::Mutex::new(None),
+        }
     }
 }
 
@@ -179,6 +190,16 @@ impl Desktop {
     /// What has become of it.
     pub fn status(&self) -> Status {
         self.status.read().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// The page the browser is at, as HTML: what a person sees, as
+    /// the browser holds it at this moment.
+    pub async fn page(&self) -> Result<String, String> {
+        #[cfg(test)]
+        if let Some(shows) = self.shows.lock().unwrap_or_else(PoisonError::into_inner).clone() {
+            return Ok(shows);
+        }
+        captured().await
     }
 
     fn say(&self, display: bool, browser: &'static str, detail: Option<String>) {
@@ -237,6 +258,45 @@ pub async fn go(address: &str) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// One thing asked of a page over the browser's control connection,
+/// and what it answered.
+async fn told<S>(socket: &mut S, id: u64, method: &str, params: Value) -> Result<Value, String>
+where
+    S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + futures_util::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
+{
+    use futures_util::{SinkExt as _, StreamExt as _};
+    let lost = |error: tokio_tungstenite::tungstenite::Error| format!("the browser's control connection was lost: {error}");
+    socket.send(Message::text(serde_json::json!({ "id": id, "method": method, "params": params }).to_string())).await.map_err(lost)?;
+    loop {
+        let message = socket.next().await.ok_or_else(|| "the browser ended its control connection".to_string())?.map_err(lost)?;
+        let Message::Text(text) = message else { continue };
+        let Ok(said) = serde_json::from_str::<Value>(text.as_str()) else { continue };
+        // What the browser says unasked is not this answer.
+        if said.get("id").and_then(Value::as_u64) != Some(id) {
+            continue;
+        }
+        return match said.get("error") {
+            Some(error) => Err(format!("the browser would not answer `{method}`: {error}")),
+            None => Ok(said.get("result").cloned().unwrap_or(Value::Null)),
+        };
+    }
+}
+
+/// The page the browser is at, as HTML, read through its control port:
+/// rule 6. The document is asked for as it stands, and nothing is run
+/// in the page.
+async fn captured() -> Result<String, String> {
+    let tabs = control(reqwest::Method::GET, "/json/list").await?;
+    let socket = tabs.as_array().into_iter().flatten().find(|tab| tab.get("type").and_then(Value::as_str) == Some("page")).and_then(|tab| tab.get("webSocketDebuggerUrl")).and_then(Value::as_str);
+    let Some(socket) = socket else { return Err("the browser has no page open".to_string()) };
+    let (mut socket, _) = tokio_tungstenite::connect_async(socket).await.map_err(|error| format!("the browser's page could not be reached: {error}"))?;
+    let document = told(&mut socket, 1, "DOM.getDocument", serde_json::json!({ "depth": 0 })).await?;
+    let Some(root) = document.pointer("/root/nodeId").and_then(Value::as_u64) else { return Err("the browser gave no document for its page".to_string()) };
+    let page = told(&mut socket, 2, "DOM.getOuterHTML", serde_json::json!({ "nodeId": root })).await?;
+    let _ = futures_util::SinkExt::close(&mut socket).await;
+    page.get("outerHTML").and_then(Value::as_str).map(str::to_string).ok_or_else(|| "the browser gave no HTML for its page".to_string())
 }
 
 /// Ask a program to end, and wait for it; one that does not is
@@ -412,6 +472,8 @@ mod tests {
         assert_eq!(shown(Mode::XApp), Some(Shown { profile: "/root/x-app", address: "https://console.x.com/" }));
         assert_eq!(shown(Mode::Account), Some(Shown { profile: "/root/account", address: "https://x.com/" }));
         assert_eq!(shown(Mode::Idle), Some(Shown { profile: "/root/account", address: "https://x.com/home" }));
+        // Scrolled for, the browser is where it is when idle, so nothing reloads.
+        assert_eq!(shown(Mode::Scroll), shown(Mode::Idle));
         // Rule 1: a tool that waits, or has not looked yet, shows no browser.
         assert_eq!((shown(Mode::Waiting), shown(Mode::Starting)), (None, None));
     }

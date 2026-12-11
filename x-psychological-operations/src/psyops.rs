@@ -262,6 +262,9 @@ pub fn check(psyop: &Psyop) -> Result<(), String> {
             return Err(format!("{of}: `max_posts` is 1 to {MOST_POSTS}"));
         }
     }
+    if psyop.sources.iter().filter(|source| source.r#type == SourceType::ForYou).count() > 1 {
+        return Err("a psyop has one `for_you` source at most: the agent has one For You feed, and a person scrolls it once for a run".to_string());
+    }
     if psyop.stages.len() > STAGES {
         return Err(format!("a psyop has {STAGES} `stages` at most, and this has {}", psyop.stages.len()));
     }
@@ -548,6 +551,7 @@ pub mod tests {
             (json!({ "sources": [{ "type": "search" }] }), "has no `query`"),
             (json!({ "sources": [{ "type": "search", "query": " " }] }), "has no `query`"),
             (json!({ "sources": [{ "type": "mentions", "query": "x" }] }), "only a `search` has one"),
+            (json!({ "sources": [{ "type": "for_you" }, { "type": "for_you", "max_posts": 5 }] }), "one `for_you` source at most"),
             (json!({ "sources": [{ "type": "timeline", "max_posts": 501 }] }), "`max_posts` is 1 to 500"),
             (json!({ "sources": [{ "type": "timeline" }], "message": "m".repeat(501) }), "500 characters at most"),
             (with(json!({ "agent": null })), "names none"),

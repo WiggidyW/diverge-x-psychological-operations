@@ -288,6 +288,10 @@ pub async fn cancel(state: &State, name: &str, now: DateTime<Utc>) -> Result<Val
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
+    // What a person saved for it from For You goes with it.
+    if state.scroll.lock().unwrap_or_else(PoisonError::into_inner).is_none() {
+        crate::scroll::forgotten(instance).await?;
+    }
     // What is there now, the step having ended however it ended.
     let Some(kept) = psyops::kept(instance, name).await? else { return Err(psyops::none(name)) };
     let begun = progress(&kept);

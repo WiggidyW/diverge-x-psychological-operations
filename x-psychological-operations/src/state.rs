@@ -59,6 +59,15 @@ pub struct State {
     pub pace: Pace,
     /// Where the account's sign-in stands.
     pub signing: Signing,
+    /// What a person is scrolling X's For You feed for, where a
+    /// psyop's gather waits for them: see [`scroll`](crate::scroll).
+    pub scroll: Mutex<Option<crate::scroll::Scroll>>,
+    /// Held by the gather that is scrolled for, so that one is at a
+    /// time.
+    pub scrolling: tokio::sync::Mutex<()>,
+    /// Told when a person saves a page, so that the gather that waits
+    /// looks at once.
+    pub saved: Notify,
     /// The display and the browser the frontend shows.
     pub desktop: Desktop,
     /// Set once the agent's browser profile was put back, or was
