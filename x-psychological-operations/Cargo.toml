@@ -17,8 +17,13 @@ path = "src/main.rs"
 [dependencies]
 diverge-sdk = { workspace = true }
 axum = { workspace = true }
+base64 = { workspace = true }
+chrono = { workspace = true }
+reqwest = { workspace = true }
 rmcp = { workspace = true }
 schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
+sqlx = { workspace = true }
 tokio = { workspace = true, features = ["macros", "time"] }

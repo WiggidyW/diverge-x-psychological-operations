@@ -20,9 +20,17 @@
 //! start. So the program listens before anything else.
 
 mod arguments;
+mod cache;
+mod credentials;
 mod mcp;
+mod money;
+mod queue;
+mod read;
 mod register;
 mod state;
+mod store;
+mod write;
+mod x;
 
 use std::io::Write as _;
 use std::sync::Arc;

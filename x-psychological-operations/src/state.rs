@@ -2,10 +2,13 @@
 
 use std::sync::{Arc, OnceLock};
 
+use diverge_sdk::container_proxy::inside::Client;
 use diverge_sdk::daemon::key;
 use diverge_sdk::shared::permission::agents;
 
 use crate::arguments::Mills;
+use crate::store::Store;
+use crate::x::client::X;
 
 /// What the tool is told of itself at its registration.
 #[derive(Debug, Clone, PartialEq)]
@@ -18,12 +21,71 @@ pub struct Own {
     pub quota: Mills,
 }
 
-/// The container's own.
+/// The container's own: its client of the proxy beside it, its two
+/// databases, and X.
 #[derive(Default)]
 pub struct State {
+    /// The proxy, as one client: the daemon and Postgres.
+    pub client: Client,
+    /// The instance's database, and the image's.
+    pub store: Store,
+    /// X's API.
+    pub x: X,
     /// What this tool is, once it is registered.
     pub own: OnceLock<Own>,
+    /// Held by whoever renews the account's token, so that one does at
+    /// a time.
+    pub renewing: tokio::sync::Mutex<()>,
+}
+
+impl State {
+    /// What this tool is. Before its registration, nothing is.
+    pub fn own(&self) -> Result<&Own, String> {
+        self.own.get().ok_or_else(|| "this tool is not registered yet".to_string())
+    }
 }
 
 /// The state, shared.
 pub type Shared = Arc<State>;
+
+/// A whole second, `seconds` after 2027-01-15T08:00:00Z.
+#[cfg(test)]
+pub fn at(seconds: i64) -> chrono::DateTime<chrono::Utc> {
+    chrono::DateTime::from_timestamp(1_800_000_000 + seconds, 0).expect("a time")
+}
+
+/// Run a test that waits.
+#[cfg(test)]
+pub fn block_on(test: impl Future<Output = ()>) {
+    tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("a runtime").block_on(test);
+}
+
+/// What a test's tool is told it is: the agent `alice`'s, with a
+/// quota of one dollar.
+#[cfg(test)]
+fn own() -> Own {
+    Own { agent: serde_json::from_value(serde_json::json!({ "template": "9f2c", "index": 0, "name": "alice" })).expect("an agent"), rankers: serde_json::from_value(serde_json::json!({ "any_tags": ["ranker"] })).expect("a reach"), quota: 1000 }
+}
+
+/// A tool for a test: X is a fake, which is answered beside it, and
+/// its two databases are new ones. Nothing without `X_TEST_POSTGRES`:
+/// see [`fresh`](crate::store::fresh).
+#[cfg(test)]
+pub async fn faked(what: &str) -> Option<(Shared, Arc<crate::x::client::fake::Fake>)> {
+    let instance = crate::store::fresh(&format!("{what}_instance")).await?;
+    let image = crate::store::fresh(&format!("{what}_image")).await?;
+    let (fake, base) = crate::x::client::fake::started().await;
+    let state = Arc::new(State { store: Store::at(instance, image), x: X::at(base), ..State::default() });
+    state.own.set(own()).expect("set once");
+    Some((state, fake))
+}
+
+/// Another agent's tool of the same image, for a test: a database of
+/// its own, the image's database `first` has, and the same fake X.
+#[cfg(test)]
+pub async fn beside(first: &State, what: &str) -> Shared {
+    let instance = crate::store::fresh(&format!("{what}_instance")).await.expect("the server");
+    let state = Arc::new(State { store: first.store.beside(instance), x: X::at(first.x.base.clone()), ..State::default() });
+    state.own.set(own()).expect("set once");
+    state
+}
