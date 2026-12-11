@@ -861,6 +861,20 @@ passes.
   `{"type": "fixed", "value": 5}`, or `{"type": "fraction", "value":
   0.2}`, which rounds up.
 
+### What a run can cost
+
+`set_psyop`, `get_psyop` and `list_psyops` state `max_cost`: the most
+one run of the psyop can cost at X, in US dollars.
+
+- **It is the gathering's**, and nothing else of a run is X's: each
+  source's `max_posts`, at 0.015 a post with its author.
+- **A search may read 9 posts past its `max_posts`, and mentions 4**,
+  since X gives a page of no fewer than 10 and 5.
+- **A run costs less** by whatever X charged for already that day,
+  whatever the cache answers, and whatever a `for_you` source's
+  filter rules out before it is read.
+- **What an agent that ranks costs to run is not counted.**
+
 ### Running
 
 ```json
