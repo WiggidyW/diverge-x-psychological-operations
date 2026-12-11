@@ -10,8 +10,19 @@
     "type": "object",
     "properties": {
       "structured_decision_agents": {
-        "description": "The agents a psyop's stage may name, to rank its posts: a reach\nover the daemon's agents, as a grant's `within` states one.\n`\"any\"`, `{\"agents\": [{\"template\": …, \"index\": …}]}`, or tags, as\n`{\"any_tags\": [\"structured-decisions\"]}`. The tool may send those agents a\nstructured decision, and list them, and no others.",
+        "description": "The agents of this daemon a psyop's stage may ask, to rank its\nposts: a reach over the daemon's agents, as a grant's `within`\nstates one. `\"any\"`, `{\"agents\": [{\"template\": …, \"index\":\n…}]}`, or tags, as `{\"any_tags\": [\"structured-decisions\"]}`. The\ntool may send those agents a structured decision, and list\nthem, and no others of this daemon.",
         "$ref": "#/$defs/AgentsWithin"
+      },
+      "structured_decision_daemons": {
+        "description": "The other daemons whose agents a psyop's stage may ask as well:\na reach over this daemon's records of them, as a grant's\n`within` states one. `\"any\"`, `{\"ids\": […]}`, or tags of the\nrecords, as `{\"any_tags\": [\"judges\"]}`. The tool may relay to\nthose daemons, and list them: whichever agents one of them lets\nit list may be asked, through that daemon. Absent, a stage asks\nagents of this daemon alone.",
+        "anyOf": [
+          {
+            "$ref": "#/$defs/Reach_DaemonsListed"
+          },
+          {
+            "type": "null"
+          }
+        ]
       },
       "quota_usd": {
         "description": "The most the agent may spend at X in any 24 hours, in US\ndollars: more than 0. What a call costs is counted by X's price\nlist, and a call the rest of this would not cover is refused.",
@@ -117,6 +128,42 @@
           }
         },
         "additionalProperties": false
+      },
+      "Reach_DaemonsListed": {
+        "anyOf": [
+          {
+            "type": "string",
+            "const": "any"
+          },
+          {
+            "$ref": "#/$defs/DaemonsListed"
+          },
+          {
+            "$ref": "#/$defs/Tags"
+          }
+        ]
+      },
+      "DaemonsListed": {
+        "description": "Exactly the remote daemons listed, as a grant's `within` names them: the\nobject `{\"ids\":[…]}`, one member and no other, so that it\ndecodes as neither the word `\"any\"` nor a tags test. Each is a remote daemon by the ID of the daemon's record of it.\nIt reaches those and no other, whatever their tags, judged at every\nrequest; one that does not exist, or no longer does, is reached by\nnothing. An empty list reaches nothing. See\n[`Reach`](crate::shared::permission::Reach).",
+        "type": "object",
+        "properties": {
+          "ids": {
+            "description": "The remote daemons reached.",
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/DaemonId"
+            }
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "ids"
+        ]
+      },
+      "DaemonId": {
+        "description": "A remote daemon's record, by the hash of what it reaches and as whom: base62, the shortest form.",
+        "type": "string",
+        "pattern": "^[0-9A-Za-z]{1,11}$"
       },
       "Request": {
         "description": "Some of the accounts, the agents, the standalone tools or the\ndependency tools a daemon has, that the tool may make a request of:\na kind, and how far into it the tool reaches.\n\nIt is an object of one member, named for the kind, holding the\ndaemon's own grant for it: `{\"accounts\": {\"actions\": [\"request\"],\n\"within\": \"any\"}}`.",
@@ -511,15 +558,23 @@ It is a dependency tool. An agent's image declares it:
   "extra_disk": 0,
   "arguments": {
     "structured_decision_agents": { "any_tags": ["structured-decisions"] },
+    "structured_decision_daemons": { "ids": ["3xK9qT0aB2c"] },
     "quota_usd": 2.5,
     "requests": [{ "accounts": { "actions": ["request"], "within": "any" } }]
   }
 }
 ```
 
-- **`structured_decision_agents`** is which agents a psyop's stage may ask to rank: a
-  reach over the daemon's agents, as a grant's `within` states one.
-  `"any"`, `{"agents": [{"template": …, "index": …}]}`, or tags.
+- **`structured_decision_agents`** is which agents of this daemon a
+  psyop's stage may ask to rank: a reach over the daemon's agents, as
+  a grant's `within` states one. `"any"`, `{"agents": [{"template":
+  …, "index": …}]}`, or tags.
+- **`structured_decision_daemons`** is which other daemons' agents a
+  stage may ask as well: a reach over this daemon's records of them,
+  as a grant's `within` states one. `"any"`, `{"ids": […]}`, or tags
+  of the records. It is optional: absent, a stage asks agents of this
+  daemon alone. Whichever agents one of those daemons lists to the
+  account its record names may be asked, through `relay`.
 - **`quota_usd`** is the most the agent may spend at X in any 24
   hours, in US dollars. It is required, and more than 0.
 - **`requests`** is whom the tool may ask to set it up: a list, each
@@ -805,9 +860,9 @@ stated it on 2026-12-11.
   ],
   "sort": "newest",
   "stages": [
-    { "type": "rate", "agent": { "name": "judge" }, "instructions": "How much does this post invite a thoughtful reply about protocol design?",
+    { "type": "rate", "agent": { "template": "aa11…", "index": 0 }, "instructions": "How much does this post invite a thoughtful reply about protocol design?",
       "levels": ["Not at all", "A little", "Clearly", "Strongly"], "output_threshold": 0.5 },
-    { "type": "rank", "agent": { "name": "judge" }, "instructions": "Which of these posts is most worth replying to today?",
+    { "type": "rank", "agent": { "template": "aa11…", "index": 0 }, "instructions": "Which of these posts is most worth replying to today?",
       "pool": 10, "rounds": 3, "output_top": { "type": "fixed", "value": 5 } }
   ],
   "message": "Worth a reply."
@@ -853,9 +908,13 @@ passes.
 | `rate` | of each post, which of `levels` it is | 0 at the first level, 1 at the last |
 | `rank` | of each pool of posts, which one | how it was chosen among its pools |
 
-- **`agent`** is one `list_structured_decision_agents` answers, as `{"name": …}` or
-  `{"template": …, "index": …}`. A stage that names another is refused
+- **`agent`** is one `list_structured_decision_agents` answers, named
+  as it is there: `{"template": …, "index": …}`, and where it is on
+  another daemon, with its `relay`, as `{"template": …, "index": …,
+  "relay": ["3xK9qT0aB2c"]}`. A stage that names another is refused
   when the psyop is set.
+- **An agent is never named by its name.** The list states the name
+  where an agent has one, for reading.
 - **A stage asks with a structured decision**: the daemon's own,
   which an agent answers with numbers. The agent's image must answer
   them. Objective-Superintelligence and Python-Agent do; the model
@@ -1071,17 +1130,23 @@ without end: each is an id a row, and the second goes with its psyop.
 all of the memory is the browser's, and is held only while a person
 has the frontend open.
 
-Of the daemon, one grant over the agents `structured_decision_agents` reaches, and one
-for each of `requests`:
+Of the daemon, one grant over the agents `structured_decision_agents`
+reaches, one over the daemons `structured_decision_daemons` reaches,
+where the template gives it, and one for each of `requests`:
 
 ```json
 { "agents": { "actions": ["message", "list"], "within": { "any_tags": ["structured-decisions"] } } }
+{ "daemons": { "actions": ["relay", "list"], "within": { "ids": ["3xK9qT0aB2c"] } } }
 { "accounts": { "actions": ["request"], "within": "any" } }
 ```
 
 `message` is how a stage puts a structured decision to its agent.
-`list` is how `list_structured_decision_agents` answers, and how a stage's agent is
-checked. `request` is how a person is asked to set the tool up. The
+`list` is how `list_structured_decision_agents` answers, and how a
+stage's agent is checked. `relay` is how an agent of another daemon is
+listed and asked: that daemon then judges the request as the account
+its record names, so what may be asked there is that daemon's to say.
+The daemons' `list` is how the tool finds the records it may relay
+to. `request` is how a person is asked to set the tool up. The
 tool sends its own agent no message.
 
 ## Not verified

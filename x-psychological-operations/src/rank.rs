@@ -28,7 +28,7 @@
 //!    `rank` the posts are in the order of their scores, best first.
 
 use base64::Engine as _;
-use diverge_sdk::daemon::reference;
+use crate::decisions::Whom;
 use diverge_sdk::shared::containers::structured_decisions::{ChoiceOption, Question};
 use rmcp::model::ContentBlock;
 use serde::{Deserialize, Serialize};
@@ -102,7 +102,7 @@ fn numbers(answer: &Value, name: &str) -> Option<Vec<f64>> {
 }
 
 /// Rule 2: the posts, each scored by which level it was said to be.
-async fn rate(state: &State, stage: &Stage, agent: &reference::Agent, posts: Vec<Post>) -> Result<Vec<Scored>, String> {
+async fn rate(state: &State, stage: &Stage, agent: &Whom, posts: Vec<Post>) -> Result<Vec<Scored>, String> {
     let levels = stage.levels.clone().unwrap_or_default();
     let batch = usize::try_from(stage.batch.unwrap_or(BATCH)).unwrap_or(1).max(1);
     let prompt = stage.instructions.clone().unwrap_or_default();
@@ -130,7 +130,7 @@ async fn rate(state: &State, stage: &Stage, agent: &reference::Agent, posts: Vec
 
 /// Rules 3 and 4: the posts, each scored by how it was chosen among
 /// its pools.
-async fn rank(state: &State, stage: &Stage, agent: &reference::Agent, posts: Vec<Post>) -> Result<Vec<Scored>, String> {
+async fn rank(state: &State, stage: &Stage, agent: &Whom, posts: Vec<Post>) -> Result<Vec<Scored>, String> {
     let pool = usize::try_from(stage.pool.unwrap_or(POOL)).unwrap_or(2).max(2);
     let prompt = stage.instructions.clone().unwrap_or_default();
     // A post alone is chosen, whoever is asked.
@@ -276,17 +276,17 @@ mod tests {
             assert_eq!((ids(&bare), fake.count()), (vec![("a", 1.0), ("b", 1.0)], 0));
             // Rule 2: `a` is the first of four levels, `b` the last, `c` the third; two posts a decision.
             *fake.decider.lock().expect("the fake") = Some(deciding(|id| match id { "a" => 0, "b" => 3, _ => 2 }, |_| 1.0));
-            let rate = a(json!({ "type": "rate", "agent": { "name": "judge" }, "instructions": "How good?", "levels": ["bad", "fair", "good", "great"], "batch": 2, "author": true, "metrics": true, "output_threshold": 0.5 }));
+            let rate = a(json!({ "type": "rate", "agent": { "template": "aa11", "index": 0 }, "instructions": "How good?", "levels": ["bad", "fair", "good", "great"], "batch": 2, "author": true, "metrics": true, "output_threshold": 0.5 }));
             let rated = stage(&state, &rate, posts(&["a", "b", "c"])).await.expect("staged");
             assert_eq!(ids(&rated), [("b", 1.0), ("c", 0.667)]);
             let put = fake.put.lock().expect("the fake").clone();
             assert_eq!((put.len(), put[0].2.len(), put[1].2.len()), (2, 2, 1));
-            assert_eq!((serde_json::to_value(&put[0].0).expect("JSON"), put[0].1[0].as_text().expect("text").text.as_str()), (json!({ "name": "judge" }), "How good?"));
+            assert_eq!((serde_json::to_value(&put[0].0).expect("JSON"), put[0].1[0].as_text().expect("text").text.as_str()), (json!({ "template": "aa11", "index": 0 }), "How good?"));
             let Question::Score { id, instructions, levels } = &put[0].2[0] else { panic!("a score") };
             assert_eq!((id.as_str(), instructions[0].as_text().expect("text").text.as_str(), levels.len()), ("a", "@bob (Bob):\npost a\n[3 likes, 0 reposts, 0 replies, 0 quotes, 0 views]", 4));
             // Rule 3: one pool, each post as it was chosen: 1, 2 and 3 parts of 6.
             *fake.decider.lock().expect("the fake") = Some(deciding(|_| 0, |id| match id { "a" => 1.0, "b" => 2.0, _ => 3.0 }));
-            let rank = a(json!({ "type": "rank", "agent": { "name": "judge" }, "instructions": "Which?", "output_top": { "type": "fixed", "value": 2 } }));
+            let rank = a(json!({ "type": "rank", "agent": { "template": "aa11", "index": 0 }, "instructions": "Which?", "output_top": { "type": "fixed", "value": 2 } }));
             let ranked = stage(&state, &rank, posts(&["a", "b", "c"])).await.expect("staged");
             assert_eq!(ids(&ranked), [("c", 0.5), ("b", 0.333)]);
             let last = fake.put.lock().expect("the fake").last().expect("a decision").2.clone();
@@ -325,8 +325,8 @@ mod tests {
         block_on(async {
             let Some((state, _x)) = faked("rank_fail").await else { return };
             let fake = state.decisions_fake();
-            let rate = a(json!({ "type": "rate", "agent": { "name": "judge" }, "instructions": "How good?", "levels": ["bad", "good"] }));
-            let rank = a(json!({ "type": "rank", "agent": { "name": "judge" }, "instructions": "Which?" }));
+            let rate = a(json!({ "type": "rate", "agent": { "template": "aa11", "index": 0 }, "instructions": "How good?", "levels": ["bad", "good"] }));
+            let rank = a(json!({ "type": "rank", "agent": { "template": "aa11", "index": 0 }, "instructions": "Which?" }));
             // Rule 5, and an agent that cannot be asked.
             assert!(stage(&state, &rate, posts(&["a"])).await.expect_err("no decider").contains("answers no structured decisions"));
             let answering = |answers: Value| -> crate::decisions::fake::Decider { std::sync::Arc::new(move |_: &[Question]| Ok(serde_json::from_value(answers.clone()).expect("answers"))) };

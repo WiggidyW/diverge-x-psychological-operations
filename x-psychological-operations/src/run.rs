@@ -355,8 +355,8 @@ mod tests {
         psyop(json!({
             "sources": [{ "type": "timeline", "max_posts": 10 }],
             "stages": [
-                { "type": "rate", "agent": { "name": "judge" }, "instructions": "How good?", "levels": ["bad", "fair", "good"], "output_threshold": 0.5 },
-                { "type": "rank", "agent": { "name": "judge" }, "instructions": "Which?", "output_top": { "type": "fixed", "value": 2 } }
+                { "type": "rate", "agent": { "template": "aa11", "index": 0 }, "instructions": "How good?", "levels": ["bad", "fair", "good"], "output_threshold": 0.5 },
+                { "type": "rank", "agent": { "template": "aa11", "index": 0 }, "instructions": "Which?", "output_top": { "type": "fixed", "value": 2 } }
             ],
             "message": "Worth a reply."
         }))

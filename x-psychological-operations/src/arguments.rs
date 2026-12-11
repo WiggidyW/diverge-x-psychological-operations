@@ -1,7 +1,7 @@
 //! The arguments a tool of this image is made with: the `arguments` of
 //! its template.
 
-use diverge_sdk::shared::permission::{Grant, Reach, accounts, agents, dependency_tools, standalone_tools};
+use diverge_sdk::shared::permission::{Grant, Reach, accounts, agents, daemons, dependency_tools, standalone_tools};
 use serde::{Deserialize, Serialize};
 
 // Every member is stated here and nowhere else: `--schema` prints this
@@ -15,12 +15,22 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Arguments {
-    /// The agents a psyop's stage may name, to rank its posts: a reach
-    /// over the daemon's agents, as a grant's `within` states one.
-    /// `"any"`, `{"agents": [{"template": …, "index": …}]}`, or tags, as
-    /// `{"any_tags": ["structured-decisions"]}`. The tool may send those agents a
-    /// structured decision, and list them, and no others.
+    /// The agents of this daemon a psyop's stage may ask, to rank its
+    /// posts: a reach over the daemon's agents, as a grant's `within`
+    /// states one. `"any"`, `{"agents": [{"template": …, "index":
+    /// …}]}`, or tags, as `{"any_tags": ["structured-decisions"]}`. The
+    /// tool may send those agents a structured decision, and list
+    /// them, and no others of this daemon.
     pub structured_decision_agents: agents::Within,
+    /// The other daemons whose agents a psyop's stage may ask as well:
+    /// a reach over this daemon's records of them, as a grant's
+    /// `within` states one. `"any"`, `{"ids": […]}`, or tags of the
+    /// records, as `{"any_tags": ["judges"]}`. The tool may relay to
+    /// those daemons, and list them: whichever agents one of them lets
+    /// it list may be asked, through that daemon. Absent, a stage asks
+    /// agents of this daemon alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub structured_decision_daemons: Option<Reach<daemons::Listed>>,
     /// The most the agent may spend at X in any 24 hours, in US
     /// dollars: more than 0. What a call costs is counted by X's price
     /// list, and a call the rest of this would not cover is refused.
@@ -113,6 +123,13 @@ mod tests {
         assert_eq!(serde_json::to_value(&grants).expect("JSON"), serde_json::json!([{ "accounts": { "actions": ["request"], "within": "any" } }, { "agents": { "actions": ["request"], "within": { "any_tags": ["oncall"] } } }]));
         assert_eq!(arguments.quota(), Ok(2500));
         assert_eq!(serde_json::to_value(&arguments.structured_decision_agents).expect("JSON"), serde_json::json!({ "any_tags": ["structured-decisions"] }));
+        // The other daemons are optional, and a reach as a grant states one.
+        assert_eq!(arguments.structured_decision_daemons, None);
+        for daemons in [r#""any""#, r#"{"ids":["3xK9"]}"#, r#"{"any_tags":["judges"]}"#] {
+            let given = format!(r#"{{"structured_decision_agents":"any","structured_decision_daemons":{daemons},"quota_usd":1,"requests":[]}}"#);
+            let arguments: Arguments = serde_json::from_str(&given).expect("the arguments");
+            assert_eq!(serde_json::to_value(&arguments.structured_decision_daemons).expect("JSON"), serde_json::from_str::<serde_json::Value>(daemons).expect("JSON"), "{daemons}");
+        }
         assert_eq!(serde_json::from_str::<Arguments>(r#"{"structured_decision_agents":"any","quota_usd":0.005,"requests":[]}"#).expect("the arguments").quota(), Ok(5));
         // Each is required, and nothing else is taken.
         assert!(serde_json::from_str::<Arguments>(r#"{"structured_decision_agents":"any","requests":[]}"#).is_err());

@@ -94,14 +94,19 @@ on the operator's machine.
 ```json
 {
   "structured_decision_agents": { "any_tags": ["structured-decisions"] },
+  "structured_decision_daemons": { "ids": ["3xK9qT0aB2c"] },
   "quota_usd": 2.5,
   "requests": [{ "accounts": { "actions": ["request"], "within": "any" } }]
 }
 ```
 
-- **`structured_decision_agents`** says which agents the tool may send a structured
-  decision to: a reach over agents, by tags or by a list. A pipeline's
-  stage names one of them.
+- **`structured_decision_agents`** says which agents of this daemon
+  the tool may send a structured decision to: a reach over agents, by
+  tags or by a list. A pipeline's stage names one of them.
+- **`structured_decision_daemons`** says which other daemons' agents
+  it may ask as well: a reach over this daemon's records of them. It
+  is optional. The request is relayed, and the other daemon judges it
+  as the account its record names.
 - **`quota_usd`** is how many US dollars the agent may spend at X in
   any 24 hours. It is required, so that nobody spends by leaving it
   out. See [the quota](#the-quota).
@@ -112,6 +117,8 @@ on the operator's machine.
 ### What it asks of the daemon
 
 - To send a message to, and to list, the agents `structured_decision_agents` reaches.
+- To relay to, and to list, the daemons `structured_decision_daemons`
+  reaches, where the template gives it.
 - To make a request of whoever `requests` reach.
 
 Nothing else: the tool sends its own agent no message.
@@ -152,11 +159,11 @@ tool, and it delivers to that agent.
   ],
   "sort": "newest",
   "stages": [
-    { "type": "rate", "agent": { "name": "judge" },
+    { "type": "rate", "agent": { "template": "aa11…", "index": 0 },
       "instructions": "How much does this post invite a thoughtful reply about protocol design?",
       "levels": ["Not at all", "A little", "Clearly", "Strongly"],
       "output_threshold": 0.5 },
-    { "type": "rank", "agent": { "name": "judge" },
+    { "type": "rank", "agent": { "template": "aa11…", "index": 0 },
       "instructions": "Which of these posts is most worth replying to today?",
       "pool": 10, "rounds": 3,
       "output_top": { "type": "fixed", "value": 5 } }
@@ -307,9 +314,13 @@ each answered with numbers and never with words.
 
 ### The agent that ranks
 
-- **It is one the template's `structured_decision_agents` reaches**, named in the stage by
-  its name or by its template and index. Another is refused when the
-  psyop is set, and `list_structured_decision_agents` answers who can be named.
+- **It is one the template's `structured_decision_agents` reaches**,
+  or one a daemon of its `structured_decision_daemons` lists to the
+  tool. It is named in the stage by its template and its index, with
+  the route to its daemon where that is another, and never by its
+  name: a name may be given to another agent. Another is refused when
+  the psyop is set, and `list_structured_decision_agents` answers who
+  can be named.
 - **Its image must answer structured decisions.** Of the agents there
   are today, Objective-Superintelligence does, by putting the decision
   to voter agents and weighing their votes, and Python-Agent does, by a

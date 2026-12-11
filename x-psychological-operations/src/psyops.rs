@@ -18,13 +18,13 @@
 //!    runs.**
 
 use chrono::{DateTime, Utc};
-use diverge_sdk::daemon::reference;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sqlx::types::Json;
 use sqlx::{PgPool, Row as _};
 
+use crate::decisions::{StructuredDecisionAgent, Whom, routed};
 use crate::arguments::Mills;
 use crate::money::{POST, USER, usd};
 use crate::page::{self, Asked};
@@ -176,11 +176,12 @@ pub enum Top {
 pub struct Stage {
     /// What it is: `bare`, `rate` or `rank`.
     pub r#type: StageType,
-    /// The agent it asks, as `{"name": …}` or `{"template": …, "index":
-    /// …}`: one of the template's `structured_decision_agents`. `rate` and `rank` have
-    /// one, and `bare` has none.
+    /// The agent it asks, as `{"template": …, "index": …}`, with its
+    /// `relay` where it is on another daemon: one that
+    /// `list_structured_decision_agents` answers, named as it is
+    /// there. `rate` and `rank` have one, and `bare` has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub agent: Option<reference::Agent>,
+    pub agent: Option<Whom>,
     /// What the agent is asked. `rate` and `rank` have one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions: Option<String>,
@@ -379,11 +380,12 @@ pub async fn set(state: &State, name: &str, psyop: Psyop, now: DateTime<Utc>) ->
     named(name)?;
     check(&psyop)?;
     // Rule 2: who its agents are.
-    let asked: Vec<&reference::Agent> = psyop.stages.iter().filter_map(|stage| stage.agent.as_ref()).collect();
+    let asked: Vec<&Whom> = psyop.stages.iter().filter_map(|stage| stage.agent.as_ref()).collect();
     if !asked.is_empty() {
-        let structured_decision_agents = state.decisions.structured_decision_agents(&state.client).await?;
-        if let Some(stranger) = asked.into_iter().find(|agent| !structured_decision_agents.iter().any(|known| known.is(agent))) {
-            return Err(format!("a stage names the agent {}, which is not one of this tool's structured decision agents: `list_structured_decision_agents` answers who can be named", serde_json::to_string(stranger).unwrap_or_default()));
+        let reached = state.decisions.structured_decision_agents(&state.client, state.own()?.structured_decision_daemons.is_some()).await?;
+        if let Some(stranger) = asked.into_iter().find(|agent| !reached.agents.iter().any(|known| known.is(agent))) {
+            let unreached = if reached.unreached.is_empty() { String::new() } else { format!(". Some daemons could not be asked for their agents: {}", reached.unreached.join("; ")) };
+            return Err(format!("a stage names the agent {}, which is not one of this tool's structured decision agents: `list_structured_decision_agents` answers who can be named{unreached}", serde_json::to_string(stranger).unwrap_or_default()));
         }
     }
     // Rule 5.
@@ -464,23 +466,31 @@ pub async fn remove(state: &State, name: &str) -> Result<Value, String> {
     Ok(json!({ "name": name, "removed": true }))
 }
 
-/// `list_structured_decision_agents`: the agents a stage may name, as the daemon has
-/// them now.
+/// `list_structured_decision_agents`: the agents a stage may ask, as
+/// the daemons have them now: this daemon's first, and then each
+/// other daemon's.
 pub async fn structured_decision_agents(state: &State, asked: Asked<'_>) -> Result<Value, String> {
-    let mut all = state.decisions.structured_decision_agents(&state.client).await?;
-    all.sort_by(|a, b| (a.template.as_str(), a.index).cmp(&(b.template.as_str(), b.index)));
-    // An agent is named, as a place in the list, by its template and its index.
-    let place = |cursor: &str| -> Result<(String, u64), String> {
-        let no = || format!("`{cursor}` names no agent: one is `template:index`");
-        let (template, index) = cursor.rsplit_once(':').ok_or_else(no)?;
-        Ok((template.to_string(), index.parse().map_err(|_| no())?))
+    let reached = state.decisions.structured_decision_agents(&state.client, state.own()?.structured_decision_daemons.is_some()).await?;
+    // An agent's place in the list: its daemon's route, its template, its index.
+    let place = |known: &StructuredDecisionAgent| (routed(known.relay.as_ref()), known.template.clone(), known.index);
+    let mut all = reached.agents;
+    all.sort_by_key(place);
+    // And it is named, as a place, `template:index`, with `@` and its route where it has one.
+    let named = |cursor: &str| -> Result<(String, String, u64), String> {
+        let no = || format!("`{cursor}` names no agent: one is `template:index`, or `template:index@relay` on another daemon");
+        let (agent, route) = cursor.split_once('@').unwrap_or((cursor, ""));
+        let (template, index) = agent.rsplit_once(':').ok_or_else(no)?;
+        Ok((route.to_string(), template.to_string(), index.parse().map_err(|_| no())?))
     };
     let (page, more_before, more_after) = page::cut(all, asked, |sorted, cursor| {
-        let (template, index) = place(cursor)?;
-        let at = (template.as_str(), index);
-        Ok((sorted.partition_point(|known| (known.template.as_str(), known.index) < at), sorted.partition_point(|known| (known.template.as_str(), known.index) <= at)))
+        let at = named(cursor)?;
+        Ok((sorted.partition_point(|known| place(known) < at), sorted.partition_point(|known| place(known) <= at)))
     })?;
-    Ok(page::answered("structured_decision_agents", page.iter().map(|known| json!(known)).collect(), more_before, more_after))
+    let mut answered = page::answered("structured_decision_agents", page.iter().map(|known| json!(known)).collect(), more_before, more_after);
+    if !reached.unreached.is_empty() {
+        answered["unreached"] = json!(reached.unreached);
+    }
+    Ok(answered)
 }
 
 /// What is said of a name that is no psyop's.
@@ -491,7 +501,6 @@ pub fn none(name: &str) -> String {
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use crate::decisions::StructuredDecisionAgent;
     use crate::state::{at, block_on, faked};
 
     /// A psyop, from JSON.
@@ -501,7 +510,7 @@ pub mod tests {
 
     /// The agent `judge`, which the tests' stages name.
     pub fn judge() -> StructuredDecisionAgent {
-        StructuredDecisionAgent { name: Some("judge".to_string()), template: "aa11".to_string(), index: 0, tags: vec!["structured-decisions".to_string()] }
+        StructuredDecisionAgent { template: "aa11".to_string(), index: 0, relay: None, name: Some("judge".to_string()), tags: vec!["structured-decisions".to_string()] }
     }
 
     #[test]
@@ -513,8 +522,8 @@ pub mod tests {
             ],
             "sort": "newest",
             "stages": [
-                { "type": "rate", "agent": { "name": "judge" }, "instructions": "How much does this post invite a thoughtful reply?", "levels": ["Not at all", "A little", "Clearly", "Strongly"], "output_threshold": 0.5 },
-                { "type": "rank", "agent": { "name": "judge" }, "instructions": "Which is most worth replying to?", "pool": 10, "rounds": 3, "output_top": { "type": "fixed", "value": 5 } }
+                { "type": "rate", "agent": { "template": "aa11", "index": 0 }, "instructions": "How much does this post invite a thoughtful reply?", "levels": ["Not at all", "A little", "Clearly", "Strongly"], "output_threshold": 0.5 },
+                { "type": "rank", "agent": { "template": "aa11", "index": 0 }, "instructions": "Which is most worth replying to?", "pool": 10, "rounds": 3, "output_top": { "type": "fixed", "value": 5 } }
             ],
             "message": "Worth a reply."
         }));
@@ -534,7 +543,7 @@ pub mod tests {
 
     #[test]
     fn a_psyop_that_could_not_run_is_refused() {
-        let rate = json!({ "type": "rate", "agent": { "name": "judge" }, "instructions": "How good?", "levels": ["bad", "good"] });
+        let rate = json!({ "type": "rate", "agent": { "template": "aa11", "index": 0 }, "instructions": "How good?", "levels": ["bad", "good"] });
         let with = |change: Value| {
             let mut stage = rate.clone();
             for (name, value) in change.as_object().expect("an object") {
@@ -577,12 +586,26 @@ pub mod tests {
             let bare = json!({ "sources": [{ "type": "timeline" }], "message": "Look." });
             assert_eq!(set(&state, "b", psyop(bare.clone()), at(0)).await, Ok(json!({ "name": "b", "replaced": false, "max_cost": 1.5 })));
             // Rule 2: a stage's agent is one of the structured decision agents.
-            let ranked = json!({ "sources": [{ "type": "timeline" }], "stages": [{ "type": "rank", "agent": { "name": "judge" }, "instructions": "Which?" }] });
+            let ranked = json!({ "sources": [{ "type": "timeline" }], "stages": [{ "type": "rank", "agent": { "template": "aa11", "index": 0 }, "instructions": "Which?" }] });
+            // And is never named by its name.
+            assert!(serde_json::from_value::<Psyop>(json!({ "sources": [{ "type": "timeline" }], "stages": [{ "type": "rank", "agent": { "name": "judge" }, "instructions": "Which?" }] })).is_err());
             assert!(set(&state, "a", psyop(ranked.clone()), at(1)).await.expect_err("no agent").contains("is not one of this tool's structured decision agents"));
             state.decisions_fake().structured_decision_agents.lock().expect("the fake").push(judge());
             assert_eq!(set(&state, "a", psyop(ranked), at(1)).await, Ok(json!({ "name": "a", "replaced": false, "max_cost": 1.5 })));
-            let by_index = json!({ "sources": [{ "type": "timeline" }], "stages": [{ "type": "rank", "agent": { "template": "aa11", "index": 0 }, "instructions": "Which?" }] });
-            assert_eq!(set(&state, "a", psyop(by_index), at(2)).await, Ok(json!({ "name": "a", "replaced": true, "max_cost": 1.5 })));
+            // One of the same template and index on another daemon is another agent.
+            let elsewhere = json!({ "sources": [{ "type": "timeline" }], "stages": [{ "type": "rank", "agent": { "template": "aa11", "index": 0, "relay": ["3xK9"] }, "instructions": "Which?" }] });
+            assert!(set(&state, "a", psyop(elsewhere.clone()), at(2)).await.expect_err("no agent").contains("is not one of this tool's structured decision agents"));
+            state.decisions_fake().structured_decision_agents.lock().expect("the fake").push(StructuredDecisionAgent { relay: Some(serde_json::from_value(json!(["3xK9"])).expect("a route")), ..judge() });
+            assert_eq!(set(&state, "a", psyop(elsewhere), at(2)).await, Ok(json!({ "name": "a", "replaced": true, "max_cost": 1.5 })));
+            let listed = structured_decision_agents(&state, Asked::default()).await.expect("listed");
+            assert_eq!(listed["structured_decision_agents"], json!([
+                { "template": "aa11", "index": 0, "name": "judge", "tags": ["structured-decisions"] },
+                { "template": "aa11", "index": 0, "relay": ["3xK9"], "name": "judge", "tags": ["structured-decisions"] }
+            ]));
+            let after = structured_decision_agents(&state, Asked { after: Some("aa11:0"), before: None, count: None }).await.expect("listed");
+            assert_eq!((after["structured_decision_agents"].as_array().expect("agents").len(), after["structured_decision_agents"][0]["relay"].clone()), (1, json!(["3xK9"])));
+            assert_eq!(structured_decision_agents(&state, Asked { after: Some("aa11:0@3xK9"), before: None, count: None }).await.expect("listed")["structured_decision_agents"], json!([]));
+            assert!(structured_decision_agents(&state, Asked { after: Some("judge"), before: None, count: None }).await.expect_err("no place").contains("names no agent"));
             assert!(set(&state, "", psyop(bare.clone()), at(2)).await.is_err());
             let got = get(&state, "b").await.expect("a psyop");
             assert_eq!(got, json!({ "name": "b", "psyop": { "sources": [{ "type": "timeline" }], "sort": "newest", "stages": [], "message": "Look." }, "max_cost": 1.5, "set_at": "2027-01-15T08:00:00Z", "running": false }));
