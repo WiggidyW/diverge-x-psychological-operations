@@ -686,7 +686,7 @@ more table, for as long as a gather takes.
 
 | tool | what it does |
 |---|---|
-| `get_status` | whether X is set up, what was spent, what is left, how many posts are queued, how many scrolled posts wait |
+| `get_status` | whether X is set up, what was spent, what is left, what calls that run now hold of it, how many posts are queued, how many posts are saved from For You |
 | `read_queue` | the posts in the queue |
 | `mark_handled` | removes posts from the queue |
 | `set_psyop` | makes a psyop, or replaces one |
@@ -769,6 +769,11 @@ stated it on 2026-12-11.
   spent leaves it 24 hours after it was spent.
 - **A call is refused where what is left would not cover the most it
   could cost**: of a list, `count` posts and as many authors.
+- **A call holds the most it could cost while it runs**, and what one
+  call holds is left to no other. Holds are taken one at a time, so
+  calls that run at once cannot together spend past the quota. What a
+  call did not spend of its hold is free again when it ends.
+  `get_status` states what is held now, as `held`.
 - **Prices are in the image.** When X changes them, the image is
   released again.
 
@@ -877,6 +882,8 @@ one run of the psyop can cost at X, in US dollars.
 - **A run costs less** by whatever X charged for already that day,
   whatever the cache answers, and whatever a `for_you` source's
   filter rules out before it is read.
+- **A gather is refused unless that much is left of the quota**, and
+  held by no other call: see [running](#running).
 - **What an agent that ranks costs to run is not counted.**
 
 ### Running
@@ -919,8 +926,15 @@ A run is the agent's to step through, with three tools.
 - **No time is set on the agent that ranks.** The tool watches that
   agent's log from its decision to the decision's response, and the
   watch ends when the agent's run does.
-- **Gathering ends where the quota would not cover the next page.**
-  The run goes on with what it has, and `gathering_stopped` says why.
+- **A gather holds its `max_cost` of the quota, from its beginning to
+  its end.** It is refused, before anything is read and before anyone
+  is asked to scroll, where that much is not left and free. So gathers
+  that run at once cannot together spend past the quota, and one that
+  begins is paid for to its end. What it did not spend is free again
+  when it ends, and when it is cancelled.
+- **A gather spends from what it holds, and from nothing else.**
+  Should X give more than was asked of it, gathering ends there, the
+  run goes on with what it has, and `gathering_stopped` says why.
 - **Where X says to wait, gathering waits.**
 - **One step of a psyop at a time.**
 - **`get_psyop` states `progress`** where a run is begun: the next
@@ -931,7 +945,9 @@ A run is the agent's to step through, with three tools.
 
 A psyop with a `for_you` source needs a person: X's API does not give
 that feed. So its gather asks one, and waits, before it reads anything
-else.
+else: a gather nobody scrolls for has read nothing of its other
+sources, and has cost nothing. What it holds of the quota, it holds
+while it waits.
 
 - **The tool goes into scroll mode.** Its frontend is X, as it is when
   idle, with a panel over it: what the agent wants, how many posts are

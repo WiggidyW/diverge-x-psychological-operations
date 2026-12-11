@@ -21,7 +21,7 @@ use serde_json::{Map, Value, json};
 
 use crate::arguments::Mills;
 use crate::credentials::{self, Ready};
-use crate::money::{self, POST, USER, usd};
+use crate::money::{self, Hold, POST, USER, usd};
 use crate::state::State;
 use crate::x::client::Failure;
 use crate::x::model::{self, Post, User};
@@ -112,7 +112,7 @@ fn members(of: Value) -> Map<String, Value> {
 /// The user of a handle, and the read it was: rule 4.
 async fn user(state: &State, ready: &Ready, call: &str, given: &str, age: u64, now: DateTime<Utc>) -> Result<(User, Got), Failure> {
     let handle = handle(given)?;
-    let got = x::read(state, ready, &Asked { call, path: calls::user(&handle), kind: Kind::Users, own: false, age, most: USER }, now).await?;
+    let got = x::read(state, ready, &Asked { call, path: calls::user(&handle), kind: Kind::Users, own: false, age, most: USER, hold: None }, now).await?;
     match model::users(&got.body).into_iter().next() {
         Some(user) => Ok((user, got)),
         None => Err(Failure::Broken(format!("X has no user with the handle `{handle}`"))),
@@ -122,7 +122,7 @@ async fn user(state: &State, ready: &Ready, call: &str, given: &str, age: u64, n
 /// One post, and the read it was.
 async fn post(state: &State, ready: &Ready, call: &str, id: &str, age: u64, now: DateTime<Utc>) -> Result<(Post, Got), Failure> {
     let id = post_id(id)?;
-    let got = x::read(state, ready, &Asked { call, path: calls::post(id), kind: Kind::Posts, own: false, age, most: POST + USER }, now).await?;
+    let got = x::read(state, ready, &Asked { call, path: calls::post(id), kind: Kind::Posts, own: false, age, most: POST + USER, hold: None }, now).await?;
     match model::posts(&got.body).into_iter().next() {
         Some(post) => Ok((post, got)),
         None => Err(Failure::Broken(format!("X has no post {id}, or does not show it to this account"))),
@@ -130,7 +130,7 @@ async fn post(state: &State, ready: &Ready, call: &str, id: &str, age: u64, now:
 }
 
 /// Which page of a list is asked for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 pub struct Paging<'a> {
     /// How many X is asked for, checked by whoever asks.
     pub count: u64,
@@ -138,12 +138,15 @@ pub struct Paging<'a> {
     pub after: Option<&'a str>,
     /// How old, in seconds, an answer from the cache may be.
     pub age: u64,
+    /// What the call holds of the quota for all its pages together,
+    /// where it does: see [`Asked`].
+    pub hold: Option<&'a Hold>,
 }
 
 /// A page of a list of posts, what asks for the next, and the read it
 /// was: rules 1 and 3.
 pub async fn page(state: &State, ready: &Ready, call: &str, list: Posts<'_>, paging: Paging<'_>, now: DateTime<Utc>) -> Result<(Vec<Post>, Option<String>, Got), Failure> {
-    let Paging { count, after, age } = paging;
+    let Paging { count, after, age, hold } = paging;
     let me = ready.account.user_id.as_str();
     let path = match list {
         Posts::Search(query) => calls::search(query, count, after),
@@ -153,7 +156,7 @@ pub async fn page(state: &State, ready: &Ready, call: &str, list: Posts<'_>, pag
         Posts::Bookmarks => calls::bookmarks(me, count, after),
     };
     let most = Mills::try_from(count).unwrap_or(Mills::MAX).saturating_mul(POST + USER);
-    let got = x::read(state, ready, &Asked { call, path, kind: Kind::Posts, own: false, age, most }, now).await?;
+    let got = x::read(state, ready, &Asked { call, path, kind: Kind::Posts, own: false, age, most, hold }, now).await?;
     let mut posts = model::posts(&got.body);
     if let Posts::Replies(id) = list {
         posts.retain(|post| post.in_reply_to.as_deref() == Some(id));
@@ -164,9 +167,9 @@ pub async fn page(state: &State, ready: &Ready, call: &str, list: Posts<'_>, pag
 /// Several posts, by their ids, 100 at most, in the order of the ids,
 /// and the read it was. One X does not have, or does not show this
 /// account, is not among them.
-pub async fn batch(state: &State, ready: &Ready, call: &str, ids: &[&str], age: u64, now: DateTime<Utc>) -> Result<(Vec<Post>, Got), Failure> {
+pub async fn batch(state: &State, ready: &Ready, call: &str, ids: &[&str], age: u64, hold: Option<&Hold>, now: DateTime<Utc>) -> Result<(Vec<Post>, Got), Failure> {
     let most = Mills::try_from(ids.len()).unwrap_or(Mills::MAX).saturating_mul(POST + USER);
-    let got = x::read(state, ready, &Asked { call, path: calls::posts(ids), kind: Kind::Posts, own: false, age, most }, now).await?;
+    let got = x::read(state, ready, &Asked { call, path: calls::posts(ids), kind: Kind::Posts, own: false, age, most, hold }, now).await?;
     let mut posts = model::posts(&got.body);
     posts.sort_by_key(|post| ids.iter().position(|id| *id == post.id));
     Ok((posts, got))
@@ -175,7 +178,7 @@ pub async fn batch(state: &State, ready: &Ready, call: &str, ids: &[&str], age: 
 /// `get_me`.
 pub async fn get_me(state: &State, age: u64, now: DateTime<Utc>) -> Result<Value, Failure> {
     let ready = credentials::ready(state, now).await?;
-    let got = x::read(state, &ready, &Asked { call: "get_me", path: calls::me(), kind: Kind::Users, own: true, age, most: USER }, now).await?;
+    let got = x::read(state, &ready, &Asked { call: "get_me", path: calls::me(), kind: Kind::Users, own: true, age, most: USER, hold: None }, now).await?;
     let Some(me) = model::users(&got.body).into_iter().next() else { return Err(Failure::Broken("X did not say which account this is".to_string())) };
     answered(state, members(json!(me)), &got, got.cost, now).await
 }
@@ -196,7 +199,7 @@ pub async fn list_posts(state: &State, call: &str, list: Posts<'_>, count: Optio
         post_id(id)?;
     }
     let ready = credentials::ready(state, now).await?;
-    let (posts, next, got) = page(state, &ready, call, list, Paging { count, after, age }, now).await?;
+    let (posts, next, got) = page(state, &ready, call, list, Paging { count, after, age, hold: None }, now).await?;
     let mut of = Map::new();
     of.insert("posts".to_string(), json!(posts));
     if let Some(next) = next {
@@ -223,7 +226,7 @@ pub async fn list_users(state: &State, followers: bool, given: &str, count: Opti
     let (of_user, looked) = user(state, &ready, call, given, age, now).await?;
     let path = if followers { calls::followers(&of_user.id, count, after) } else { calls::following(&of_user.id, count, after) };
     let most = Mills::try_from(count).unwrap_or(Mills::MAX).saturating_mul(USER);
-    let got = x::read(state, &ready, &Asked { call, path, kind: Kind::Users, own: false, age, most }, now).await?;
+    let got = x::read(state, &ready, &Asked { call, path, kind: Kind::Users, own: false, age, most, hold: None }, now).await?;
     let mut of = Map::new();
     of.insert("of".to_string(), json!(of_user.handle));
     of.insert("users".to_string(), json!(model::users(&got.body)));
@@ -270,6 +273,7 @@ pub async fn get_status(state: &State, now: DateTime<Utc>) -> Result<Value, Fail
     of.insert("quota".to_string(), json!(usd(quota)));
     of.insert("spent".to_string(), json!(usd(money::spent(instance, now).await?)));
     of.insert("left".to_string(), json!(usd(money::left(instance, quota, now).await?)));
+    of.insert("held".to_string(), json!(usd(state.holds.held())));
     if let Some(frees) = money::frees(instance, now).await? {
         of.insert("frees".to_string(), json!(said(frees)));
     }
@@ -313,7 +317,7 @@ mod tests {
         block_on(async {
             let Some((state, fake)) = faked("read_unset").await else { return };
             assert!(get_me(&state, 900, at(0)).await.expect_err("not set up").to_string().contains("X is not set up"));
-            assert_eq!(get_status(&state, at(0)).await.expect("the status"), json!({ "set_up": false, "missing": ["the X App: no client id and secret are registered for this image", "the account: no X account is signed in for this agent"], "quota": 1.0, "spent": 0.0, "left": 1.0, "queued": 0, "for_you": 0 }));
+            assert_eq!(get_status(&state, at(0)).await.expect("the status"), json!({ "set_up": false, "missing": ["the X App: no client id and secret are registered for this image", "the account: no X account is signed in for this agent"], "quota": 1.0, "spent": 0.0, "left": 1.0, "held": 0.0, "queued": 0, "for_you": 0 }));
             assert_eq!(fake.count(), 0);
         });
     }
@@ -343,7 +347,7 @@ mod tests {
             // A post X does not have.
             fake.answer(200, json!({ "errors": [{ "title": "Not Found Error", "detail": "Could not find tweet with id: [2]." }] }));
             assert!(get_post(&state, "2", 900, at(57_600)).await.expect_err("no post").to_string().contains("X has no post 2"));
-            assert_eq!(get_status(&state, at(57_600)).await.expect("the status"), json!({ "set_up": true, "account": "alice", "quota": 1.0, "spent": 0.03, "left": 0.97, "frees": "2027-01-16T08:00:00Z", "queued": 0, "for_you": 0 }));
+            assert_eq!(get_status(&state, at(57_600)).await.expect("the status"), json!({ "set_up": true, "account": "alice", "quota": 1.0, "spent": 0.03, "left": 0.97, "held": 0.0, "frees": "2027-01-16T08:00:00Z", "queued": 0, "for_you": 0 }));
         });
     }
 

@@ -183,9 +183,15 @@ tool, and it delivers to that agent.
 - **A post is taken once**, from the first source that gives it, and
   never one that an earlier run of the psyop delivered.
 - **Gathering is paid for**, as any read is, and is answered from the
-  cache as any read is. It is done a page at a time, and it ends where
-  the quota would not cover the next page. The run goes on with what
-  it gathered, and its outcome says so.
+  cache as any read is. It is done a page at a time.
+- **A gather holds the most it could cost, from its beginning to its
+  end.** It is refused where that much is not left of the quota and
+  free, before it reads anything or asks anyone. Gathers that run at
+  once each hold their own, so together they cannot spend past the
+  quota.
+- **A person comes before X.** A gather with a `for_you` source waits
+  for its posts before it reads its other sources, so that one nobody
+  scrolls for has cost nothing.
 - **X's limits are kept.** Where X says to wait, the run waits.
 
 ### The For You feed
@@ -435,6 +441,10 @@ X's pricing page stated them on 2026-12-11:
 - **A call is refused where what is left would not cover the most it
   could cost.** Of a list, that is its `count` posts and as many
   authors. It is then charged what it did cost.
+- **A call holds the most it could cost while it runs.** What is held
+  is left to no other call, and holds are taken one at a time, in the
+  tool's memory: a tool is one program for one agent. What a call did
+  not spend of its hold is free again when it ends.
 - **Every answer of a call to X says what it cost and what is left.**
 - **What a psyop gathers is paid for**, and counted against the same
   quota.

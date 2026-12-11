@@ -24,6 +24,9 @@ tool answers it from its cache.
   `quota_usd`, over the last 24 hours. A call is refused where what is
   left would not cover the most it could cost: of a list, `count` posts
   and as many authors.
+- **A call holds the most it could cost while it runs.** What one call
+  holds is left to no other, and holds are taken one at a time: calls
+  that run at once cannot together spend past the quota.
 - **Every answer states `cost`**, what the call did cost, and `left`,
   what is left of the quota.
 - **Every read is answered from the cache** where it holds what X
@@ -90,14 +93,14 @@ These are the tool's own: its status, the queue, and the psyops.
 
 | Tool | Arguments | Details |
 |---|---|---|
-| `get_status` | none | Whether X is set up, and what is missing where it is not; the account, by its handle; the quota, what was spent in the last 24 hours, what is left, and when the oldest of that spending leaves the 24 hours; how many posts are in the queue; how many posts a person scrolled past in For You wait for a psyop to take them. |
+| `get_status` | none | Whether X is set up, and what is missing where it is not; the account, by its handle; the quota, what was spent in the last 24 hours, what is left, what calls that run now hold of it (`held`), and when the oldest of that spending leaves the 24 hours; how many posts are in the queue; how many posts a person scrolled past in For You wait for a psyop to take them. |
 | `read_queue` | `after`, `before`, `count` (optional) | The posts in this agent's queue, in the order they came: each with its `post_id`, its `score`, the `psyop` that delivered it, that psyop's `message`, and when it was queued. Reading removes nothing. |
 | `mark_handled` | `post_ids` (list of text) | Removes posts from the queue. All of them or none: one that is not in the queue is an error that names it. |
 | `set_psyop` | `name` (text, 1 to 100 characters); `psyop` (object: `sources`, `sort`, `stages`, `message`) | Makes a psyop, or replaces the one of that name, which keeps what it delivered. Refused, with why, where it has no source, a stage names an agent that is no ranker, or a number is out of range. |
 | `get_psyop` | `name` (text) | A psyop as it was set, the most one run of it can cost, whether a step of it runs now, the progress of a run that is begun (the next stage, and how many posts wait for it), when it last ran, and how that ended. |
 | `list_psyops` | `after`, `before`, `count` (optional) | The psyops, by name: each with when it last ran and how that ended. |
 | `remove_psyop` | `name` (text) | Removes a psyop, and what it remembers of what it delivered. Posts it put in the queue stay. Refused while it runs. |
-| `run_psyop_gather` | `name` (text); `timeout_seconds` (number, optional: 1 to 86400, 3600 where absent) | Begins a run: gathers the psyop's posts, and keeps them for its stages. Answers how many were gathered, what it cost, and the next stage. Refused where a run of the psyop is begun already. Gathering ends where the quota would not cover the next page, and says so. A psyop with no stage delivers here. Where the psyop has a `for_you` source, a person is asked to scroll X's For You feed in the frontend and save posts, and the call waits for them for `timeout_seconds`; where that runs out, the call is an error and nothing is kept. |
+| `run_psyop_gather` | `name` (text); `timeout_seconds` (number, optional: 1 to 86400, 3600 where absent) | Begins a run: gathers the psyop's posts, and keeps them for its stages. Answers how many were gathered, what it cost, and the next stage. Refused where a run of the psyop is begun already. Refused, before anything is read, unless the psyop's `max_cost` is left of the quota and held by no other call; it holds that much until it ends. A psyop with no stage delivers here. Where the psyop has a `for_you` source, a person is asked to scroll X's For You feed in the frontend and save posts, and the call waits for them for `timeout_seconds`; where that runs out, the call is an error and nothing is kept. |
 | `run_psyop_stage` | `name` (text); `stage` (number, the first being 1) | Runs the next stage of the psyop's run, on what the step before it kept. Any stage but the next is refused, with which is next. Answers how many posts it was given and how many passed, and the next stage. The last stage delivers: what passed is queued, and nothing of the run is kept. A stage that fails is an error, changes nothing, and may be run again. |
 | `run_psyop_cancel` | `name` (text) | Scraps the psyop's run: what it gathered, what a person saved for it from For You, and a step in progress, which is stopped. Answers whether there was anything to scrap, and what. |
 | `list_rankers` | `after`, `before`, `count` (optional) | The agents a stage may name: those the template's `rankers` reaches, as the daemon has them now, each with its name, its template, its index and its tags. Whether one of them answers structured decisions is not known until it is asked. |

@@ -92,9 +92,10 @@ pub async fn forgotten(instance: &PgPool) -> Result<(), String> {
 
 /// Wait for a person to save what the psyop's For You source wants:
 /// rules 1 to 3 and 6 to 8. At once, where it has no such source.
-pub async fn waited(state: &State, kept: &Kept, timeout: Duration) -> Result<(), String> {
+/// Answers how long it waited.
+pub async fn waited(state: &State, kept: &Kept, timeout: Duration) -> Result<Duration, String> {
     // Rule 1.
-    let Some(source) = kept.psyop.sources.iter().find(|source| source.r#type == SourceType::ForYou) else { return Ok(()) };
+    let Some(source) = kept.psyop.sources.iter().find(|source| source.r#type == SourceType::ForYou) else { return Ok(Duration::ZERO) };
     let wanted = source.max_posts.unwrap_or(POSTS);
     let instance = state.store.instance(&state.client).await?;
     // Rule 8.
@@ -111,7 +112,8 @@ pub async fn waited(state: &State, kept: &Kept, timeout: Duration) -> Result<(),
     let _leaving = Leaving(state);
     let own = state.own()?;
     let text = text(own.agent.name.as_deref(), &kept.name, wanted, asks::frontend(own).as_deref());
-    let until = Instant::now() + timeout;
+    let began = Instant::now();
+    let until = began + timeout;
     // Rule 3.
     let mut asking = Asking::begun();
     let outcome = loop {
@@ -125,7 +127,7 @@ pub async fn waited(state: &State, kept: &Kept, timeout: Duration) -> Result<(),
         };
         // Rule 6.
         if saved >= wanted {
-            break Ok(());
+            break Ok(began.elapsed());
         }
         if Instant::now() >= until {
             break Err(format!("nobody saved enough posts from the For You feed in {} seconds: {saved} of {wanted} were saved, and nothing is kept of them. A person was asked; `run_psyop_gather` asks again", timeout.as_secs()));
@@ -152,6 +154,10 @@ pub async fn saved(state: &State, now: DateTime<Utc>) -> Result<Value, String> {
     let ids: Vec<&str> = seen.iter().map(|seen| seen.id.as_str()).collect();
     let before: Vec<String> = sqlx::query("select post_id from delivered where psyop = $1 and post_id = any($2)").bind(&scroll.psyop).bind(&ids).fetch_all(instance).await.map_err(failed)?.iter().map(|row| row.try_get("post_id").map_err(failed)).collect::<Result<_, _>>()?;
     let count = |count: Option<u64>| count.and_then(|count| i64::try_from(count).ok());
+    // One Save is kept whole or not at all, and counted as it is kept:
+    // the gather that waits sees all of it at once, and takes what was
+    // saved only after this has counted it.
+    let mut whole = instance.begin().await.map_err(failed)?;
     let mut new = 0;
     for post in &seen {
         if before.contains(&post.id) || scroll.filter.as_ref().is_some_and(|filter| !foreseen(filter, &post.noted, now)) {
@@ -165,12 +171,14 @@ pub async fn saved(state: &State, now: DateTime<Utc>) -> Result<Value, String> {
             .bind(count(post.noted.replies))
             .bind(count(post.noted.views))
             .bind(post.noted.posted)
-            .execute(instance)
+            .execute(&mut *whole)
             .await
             .map_err(failed)?;
         new += kept.rows_affected();
     }
-    let saved = scrolled(instance).await?.min(scroll.wanted);
+    let saved: i64 = sqlx::query("select count(*) as saved from for_you").fetch_one(&mut *whole).await.map_err(failed)?.try_get("saved").map_err(failed)?;
+    whole.commit().await.map_err(failed)?;
+    let saved = u64::try_from(saved).unwrap_or(0).min(scroll.wanted);
     // The wait looks at once.
     state.saved.notify_one();
     Ok(json!({ "on_page": seen.len(), "new": new, "saved": saved, "wanted": scroll.wanted }))
@@ -299,7 +307,7 @@ mod tests {
             at_page(&state, &[("105", "50", None)]);
             saved(&state, at(11)).await.expect("saved");
             // Rule 8: another psyop is not scrolled for meanwhile.
-            psyops::set(&state, "other", psyop(json!({ "sources": [{ "type": "for_you" }] })), at(11)).await.expect("set");
+            psyops::set(&state, "other", psyop(json!({ "sources": [{ "type": "for_you", "max_posts": 2 }] })), at(11)).await.expect("set");
             assert!(run::gather(&state, "other", Duration::from_secs(60), at(11)).await.expect_err("one at a time").contains("another psyop of this agent is being scrolled for"));
             assert_eq!(run::cancel(&state, "fy", at(12)).await, Ok(json!({ "name": "fy", "cancelled": true, "was": "a gather in progress" })));
             assert!(gathering.await.expect("the gather").expect_err("cancelled").contains("the run was cancelled"));

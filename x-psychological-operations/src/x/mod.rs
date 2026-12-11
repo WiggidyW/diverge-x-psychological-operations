@@ -5,8 +5,10 @@
 //!
 //! 1. **Answered from the cache where it can be.** That costs nothing,
 //!    and nothing is asked of X.
-//! 2. **Otherwise checked against the quota first**: a read that what
-//!    is left would not cover is refused, and X is not asked.
+//! 2. **Otherwise held of the quota first**: the most it could cost,
+//!    for as long as it takes. A read that what is left would not
+//!    cover is refused, and X is not asked. A read that is a part of
+//!    a call which holds for all its reads is covered by that hold.
 //! 3. **Then asked of X, charged, and kept.** What it cost is what X
 //!    charges for the posts and users it gave back, that X had not
 //!    charged the App for already that day.
@@ -21,6 +23,7 @@ use serde_json::Value;
 use crate::arguments::Mills;
 use crate::credentials::Ready;
 use crate::state::State;
+use crate::money::Hold;
 use crate::{cache, money};
 
 use self::client::Failure;
@@ -35,7 +38,7 @@ pub enum Kind {
 }
 
 /// A read to make.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct Asked<'a> {
     /// The tool that reads, for the count of what was spent.
     pub call: &'a str,
@@ -49,6 +52,10 @@ pub struct Asked<'a> {
     pub age: u64,
     /// The most the read could cost.
     pub most: Mills,
+    /// What the call it is a part of holds of the quota, where that
+    /// call holds for all its reads together. A read of no such call
+    /// holds for itself.
+    pub hold: Option<&'a Hold>,
 }
 
 /// What a read gave.
@@ -92,12 +99,22 @@ pub async fn read(state: &State, ready: &Ready, asked: &Asked<'_>, now: DateTime
         return Ok(Got { body, cached: true, fetched, cost: 0 });
     }
     // Rule 2.
-    money::covers(instance, state.own()?.quota, asked.most, asked.call, now).await?;
+    let own;
+    let hold = match asked.hold {
+        Some(hold) => {
+            hold.covers(asked.most, asked.call)?;
+            hold
+        }
+        None => {
+            own = state.holds.take(instance, state.own()?.quota, asked.most, asked.call, now).await?;
+            &own
+        }
+    };
     // Rule 3.
     let body = state.x.get(&ready.account.access_token, &asked.path).await?;
     let (posts, users) = given(&body, asked.kind);
     let cost = money::charge(image, &ready.app.client_id, &posts, &users, now).await?;
-    money::spend(instance, asked.call, cost, now).await?;
+    hold.spend(instance, asked.call, cost, now).await?;
     if cache::keepable(&body, asked.kind == Kind::Posts) {
         cache::put(image, &key, &body, cache::BUDGET, now).await?;
         money::forget(image, now).await?;

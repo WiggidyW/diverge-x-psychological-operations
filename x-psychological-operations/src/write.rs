@@ -121,8 +121,8 @@ async fn write(state: &State, token: &str, write: Write<'_>, now: DateTime<Utc>)
     {
         return Err(Failure::Broken(repeat.clone()));
     }
-    // Rule 5.
-    money::covers(instance, state.own()?.quota, write.price, write.call, now).await?;
+    // Rule 5: held while X is asked, so that no call at once spends it.
+    let hold = state.holds.take(instance, state.own()?.quota, write.price, write.call, now).await?;
     // Kept before X is asked, so that of two at once one is refused.
     if let Some((action, target, repeat)) = &write.once
         && !keep(instance, action, target, now).await?
@@ -132,7 +132,7 @@ async fn write(state: &State, token: &str, write: Write<'_>, now: DateTime<Utc>)
     // Rule 4.
     match state.x.send(token, write.method, &write.path, write.body.as_ref()).await {
         Ok(said) => {
-            money::spend(instance, write.call, write.price, now).await?;
+            hold.spend(instance, write.call, write.price, now).await?;
             Ok((said, write.price))
         }
         Err(refused) => {
@@ -197,7 +197,7 @@ pub async fn follow(state: &State, given: &str, undo: bool, now: DateTime<Utc>) 
         return Err(Failure::Broken(format!("this account follows @{handle} already")));
     }
     let ready = credentials::ready(state, now).await?;
-    let looked = x::read(state, &ready, &Asked { call, path: calls::user(&handle), kind: Kind::Users, own: false, age: crate::cache::USUAL, most: USER }, now).await?;
+    let looked = x::read(state, &ready, &Asked { call, path: calls::user(&handle), kind: Kind::Users, own: false, age: crate::cache::USUAL, most: USER, hold: None }, now).await?;
     let Some(user) = model::users(&looked.body).into_iter().next() else { return Err(Failure::Broken(format!("X has no user with the handle `{handle}`"))) };
     let me = encoded(&ready.account.user_id);
     let made = if undo {

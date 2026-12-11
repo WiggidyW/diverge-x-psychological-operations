@@ -59,6 +59,8 @@ pub struct State {
     pub pace: Pace,
     /// Where the account's sign-in stands.
     pub signing: Signing,
+    /// What the calls that run now hold of the quota.
+    pub holds: std::sync::Arc<crate::money::Holds>,
     /// What a person is scrolling X's For You feed for, where a
     /// psyop's gather waits for them: see [`scroll`](crate::scroll).
     pub scroll: Mutex<Option<crate::scroll::Scroll>>,

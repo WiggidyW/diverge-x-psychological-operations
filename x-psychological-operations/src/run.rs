@@ -26,6 +26,15 @@
 //!    progress, and waits for it to have stopped before it scraps the
 //!    run.
 //! 8. **How a run last ended is kept**, for `get_psyop` to state.
+//! 9. **A gather holds the most it could cost, from its beginning to
+//!    its end**: see [`money`](crate::money). It is refused where what
+//!    is left of the quota, and held by no other call, would not cover
+//!    that. So gathers that run at once cannot together spend past the
+//!    quota, and a gather that begins is paid for to its end.
+//! 10. **A person comes before X.** A gather that waits for posts from
+//!     For You waits before it reads anything, so that one nobody
+//!     scrolls for has cost nothing. What it holds, it holds while it
+//!     waits.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError};
@@ -183,15 +192,21 @@ pub async fn gather(state: &State, name: &str, timeout: Duration, now: DateTime<
     }
     let running = begun(state, name)?;
     let work = async {
+        credentials::ready(state, now).await.map_err(|failure| failure.to_string())?;
+        // Rule 9: held before anyone is asked for anything.
+        let hold = state.holds.take(instance, state.own()?.quota, psyops::max_cost(&kept.psyop), "run_psyop_gather", now).await.map_err(|failure| failure.to_string())?;
+        // Rule 10.
+        let now = now + crate::scroll::waited(state, &kept, timeout).await?;
+        // The sign-in, as it is after the wait.
         let ready = credentials::ready(state, now).await.map_err(|failure| failure.to_string())?;
-        crate::scroll::waited(state, &kept, timeout).await?;
-        gather::gather(state, &ready, name, &kept.psyop, now).await.map_err(|failure| format!("gathering failed: {failure}"))
+        let gathered = gather::gather(state, &ready, name, &kept.psyop, &hold, now).await.map_err(|failure| format!("gathering failed: {failure}"))?;
+        Ok((gathered, now))
     };
     let gathered = tokio::select! {
         gathered = work => gathered,
         () = running.stop.asked() => Err("the run was cancelled".to_string()),
     };
-    let gathered = match gathered {
+    let (gathered, now) = match gathered {
         Ok(gathered) => gathered,
         // Rule 6.
         Err(why) => {
@@ -441,6 +456,55 @@ mod tests {
             assert_eq!(psyops::get(&state, "t").await.expect("a psyop").get("progress"), None);
             // It is let go of when it ends, however it ends.
             assert!(state.running.lock().expect("running").is_empty());
+        });
+    }
+
+    #[test]
+    fn a_gather_holds_the_most_it_could_cost_and_none_goes_past_the_quota() {
+        block_on(async {
+            let Some((state, x)) = faked("run_held").await else { return };
+            seed(&state, true, Some(at(172_800))).await;
+            state.mode.send_replace(crate::gate::Mode::Idle);
+            let _asks = state.asks_fake();
+            let timeline = |posts: u64| psyop(json!({ "sources": [{ "type": "timeline", "max_posts": posts }] }));
+            for (name, it) in [("big", timeline(70)), ("mid", timeline(30)), ("small", timeline(20)), ("fy", psyop(json!({ "sources": [{ "type": "for_you", "max_posts": 40 }] })))] {
+                psyops::set(&state, name, it, at(0)).await.expect("set");
+            }
+            // Rule 9: the quota is a dollar. One that could cost more is refused, and X is asked nothing.
+            let why = gather(&state, "big", HOUR, at(0)).await.expect_err("past the quota");
+            assert!(why.contains("the psyop `big` gathered nothing: the quota does not cover this: `run_psyop_gather` could cost 1.05 US dollars, and 1 is left of the 1"), "{why}");
+            assert_eq!((x.count(), state.holds.held()), (0, 0));
+            // Rules 9 and 10: one that waits for a person holds what it could cost, 0.60, while it waits.
+            let waiting = {
+                let state = Arc::clone(&state);
+                tokio::spawn(async move { gather(&state, "fy", HOUR, at(1)).await })
+            };
+            while *state.mode.borrow() != crate::gate::Mode::Scroll {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert_eq!(state.holds.held(), 600);
+            let status = crate::read::get_status(&state, at(2)).await.expect("the status");
+            assert_eq!((status["left"].clone(), status["held"].clone()), (json!(1.0), json!(0.6)));
+            // So another that could cost 0.45 is refused, though nothing is spent yet.
+            let why = gather(&state, "mid", HOUR, at(2)).await.expect_err("held by another");
+            assert!(why.contains("could cost 0.45 US dollars, and 0.4 is left of the 1") && why.contains("0.6 more is held for calls that run now"), "{why}");
+            // And so is any other call that spends.
+            let ready = credentials::ready(&state, at(2)).await.expect("ready");
+            let paging = crate::read::Paging { count: 30, after: None, age: 900, hold: None };
+            let why = crate::read::page(&state, &ready, "search_posts", crate::read::Posts::Search("a"), paging, at(2)).await.expect_err("held by another").to_string();
+            assert!(why.contains("`search_posts` could cost 0.45 US dollars, and 0.4 is left of the 1") && why.contains("0.6 more is held"), "{why}");
+            assert_eq!(x.count(), 0);
+            // One that could cost 0.30 is covered, holds beside it, and lets go of what it did not spend.
+            x.answer(200, answered(&[("1", "7", "a", 5)], None));
+            let small = gather(&state, "small", HOUR, at(3)).await.expect("gathered");
+            assert_eq!((small["cost"].clone(), small["queued"].clone(), state.holds.held()), (json!(0.015), json!(1), 600));
+            // A cancel lets go of what the wait held.
+            cancel(&state, "fy", at(4)).await.expect("cancelled");
+            assert!(waiting.await.expect("the gather").expect_err("cancelled").contains("the run was cancelled"));
+            assert_eq!(state.holds.held(), 0);
+            x.answer(200, answered(&[("2", "7", "b", 5)], None));
+            assert_eq!(gather(&state, "mid", HOUR, at(5)).await.expect("gathered")["queued"], json!(1));
+            assert_eq!(state.holds.held(), 0);
         });
     }
 }
