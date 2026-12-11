@@ -11,7 +11,8 @@ come from its source (`psychological-operations` at `fb6e830`).
 Statements about Diverge come from its source (specification 1.0.4, SDK
 1.0.3). Statements about X come from what the old plugin's code does
 and from the documents kept beside it, and are not checked against X's
-current documentation.
+current documentation, with one exception: what X charges was read
+from X's pricing page on 2026-12-11.
 
 ## 1. Conclusion
 
@@ -30,10 +31,17 @@ current documentation.
   structured decisions, and none of the model loops in `diverge-agents`
   does today.
 - **What survives a ranking is put in the agent's queue**, and the
-  agent is told, in one line, that posts wait.
+  call that ran the pipeline answers how many posts that is.
+- **A pipeline runs when the agent runs it**, and the call answers
+  when the run has ended. The tool has no timer and no schedule, and
+  is `lazy`. Running a thing at a time, or without waiting for it, is
+  another tool's work.
 - **Writes can be held for a person.** The template says whether the
   agent may not write, may write once a person approves each write, or
-  may write freely within a quota.
+  may write freely.
+- **The quota is money.** The template says how many dollars the agent
+  may spend at X in 24 hours, and the tool counts what each call costs.
+  A read answered from what the tool keeps costs nothing.
 - **Discord, Twitch, the For You feed and Python expressions are not
   carried over.**
 
@@ -65,7 +73,7 @@ on the operator's machine.
 |---|---|
 | Image | `x-psychological-operations`, a tool |
 | Scope | `instance`: one tool for each agent that declares it |
-| Mode | `eager`: it runs pipelines on timers, and holds requests open |
+| Mode | `lazy`: a call in progress and a request held open each keep it running |
 | Doors | MCP for its agent, and a frontend for a person |
 | Keeps | its database, and nothing on disk |
 | Network | outbound HTTPS to `api.x.com` |
@@ -85,7 +93,7 @@ on the operator's machine.
   "targets": [{ "accounts": "any" }],
   "rankers": { "any_tags": ["ranker"] },
   "writes": "approved",
-  "quota": { "read": 30, "write": 10, "interval": "1h" }
+  "quota_usd": 2.5
 }
 ```
 
@@ -96,8 +104,9 @@ on the operator's machine.
   stage names one of them.
 - **`writes`** is `"none"`, `"approved"` or `"free"`. It is required,
   so whoever makes the template chooses.
-- **`quota`** is how many reads and writes the agent has in each
-  interval. Absent, 30 and 10 an hour, as the old plugin has.
+- **`quota_usd`** is how many US dollars the agent may spend at X in
+  any 24 hours. It is required, so that nobody spends by leaving it
+  out. See [the quota](#the-quota).
 
 ### What it asks of the daemon
 
@@ -133,8 +142,8 @@ register the X App, and sign in to X.
 - **An answer is not read for what it says.** It makes the tool look
   again, and a need that still stands is asked again.
 - **It is withdrawn when no need stands.**
-- **The daemon keeps a request only while the tool holds it open**,
-  which is one of the two reasons the image is `eager`.
+- **The daemon keeps a request only while the tool holds it open.** A
+  request held open keeps the tool running by itself.
 - **A link is a `diverge://` address.** The viewer opens it at the
   tool's frontend tab. The person needs the daemon's `frontend` grant
   over the tool.
@@ -197,7 +206,6 @@ tool, and it delivers to that agent.
     { "type": "search", "query": "from:vitalikbuterin -is:retweet", "max_posts": 100, "priority": 10 },
     { "type": "mentions", "max_posts": 50, "filter": { "min_likes": 2 } }
   ],
-  "trigger": { "type": "interval", "interval": "1h" },
   "sort": "newest",
   "stages": [
     { "type": "rate", "agent": { "name": "judge" },
@@ -231,12 +239,23 @@ tool, and it delivers to that agent.
   never one that an earlier run of the psyop delivered.
 - **X's limits are kept.** Where X says to wait, the run waits, and
   says so in its outcome.
+- **Gathering is paid for**, as any read is: see
+  [the quota](#the-quota). It is done a page at a time, and it ends
+  where the quota would not cover the next page. The run goes on with
+  what it gathered, and its outcome says so.
 
-### Triggers
+### Running
 
-- **`manual`**: the psyop runs when the agent runs it.
-- **`interval`**: the tool runs it when that long has passed since its
-  last run, which is the other reason the image is `eager`.
+- **A psyop runs when its agent runs it**, with `run_psyop`, and at no
+  other time. The tool has no timer, and a psyop has no trigger.
+- **The call is the run.** `run_psyop` answers when the run has ended,
+  with its outcome, and takes as long as the run takes. The call keeps
+  the tool running meanwhile, which is why the image may be `lazy`.
+- **A call that is dropped ends its run.** What a stage was given is
+  kept, as it is when a run fails, and the next run begins there.
+- **Running a psyop at a time, every so often, or without waiting for
+  it, is another tool's work**: one that calls `run_psyop` for the
+  agent. That tool is not built.
 
 ## 6. A ranking
 
@@ -313,8 +332,8 @@ each answered with numbers and never with words.
   no answer, fails the run.
 - **A failed run keeps what the failed stage was given**, and the next
   run begins there, so nothing is gathered twice.
-- **The agent that owns the psyop is told**, and `get_psyop` states
-  the last failure.
+- **The call that ran the psyop answers the failure**, and `get_psyop`
+  states the last one.
 
 ## 7. The queue
 
@@ -332,22 +351,22 @@ do: one line, between two tags.
 
 ```text
 <X-Psychological-Operations>
-You have 12 posts in the queue
+Write 4 was posted
 </X-Psychological-Operations>
 ```
 
 | Line | When |
 |---|---|
-| `You have N posts in the queue` | a psyop delivered, at most once a minute |
 | `X is set up` | the last need of set-up was met |
 | `X needs a person` | a need came to stand: the sign-in lapsed |
-| `Psyop NAME failed` | a run failed |
 | `Write N was posted` | a person approved it, and X took it |
 | `Write N was rejected` | a person rejected it |
 | `Write N failed` | a person approved it, and X refused it |
 
 - **A message says no more than its line.** What waits, and why a
   thing failed, are what the tools answer.
+- **A run sends no message.** The answer of the call that ran it says
+  what was delivered, or why it failed.
 - **A message starts an agent that is not running.**
 
 ## 9. Acting on X
@@ -383,22 +402,72 @@ an unfollow.
 
 ### The quota
 
-- **Each read and each write is counted** against `quota`, for the
-  interval. One over is refused, and says when there is room again.
-- **Every answer says what is left.**
-- **The queue, the psyops and the status are not counted.** Neither is
-  what a psyop reads.
+The quota is money: `quota_usd`, the most the agent may spend at X in
+any 24 hours.
+
+X sells its API by use. Its developer account buys credit, and X takes
+from it for each call. These are X's prices for what the tool does, as
+X's pricing page stated them on 2026-12-11:
+
+| X charges | For | US dollars |
+|---|---|---|
+| Posts: Read | each post a read gives back | 0.005 |
+| User: Read | each user a read gives back | 0.010 |
+| Following/Followers: Read | each user such a list gives back | 0.010 |
+| Post: Create | a post, a reply or a quote | 0.015 |
+| Post: Create (with URL) | one whose text holds a link | 0.200 |
+| User Interaction: Create | a like, a repost or a follow, as this report reads it | 0.015 |
+| Interaction: Delete | an unfollow, as this report reads it | 0.010 |
+| Bookmark | a bookmark | 0.005 |
+
+- **A read is charged for what it gives back**, and not for the call:
+  a search that gives 100 posts costs 0.50, and one that gives none
+  costs nothing.
+- **X charges for one post or user once in a UTC day.** One that was
+  charged for costs nothing when X gives it again before midnight UTC.
+  X calls this a soft guarantee.
+- **The tool counts what each call costs**, by those prices and that
+  rule, and keeps every count: when, which call, for how many posts
+  and users, and how much.
+- **The count is the tool's own.** X states no cost in its answers.
+  What X holds is the developer account's balance, which every tool of
+  the image draws on.
+- **What X charged for today is kept for the image**, since the X App
+  is one for every tool of the image: a post one agent's tool paid for
+  costs another's nothing that day.
+- **The quota is over the last 24 hours**, at every moment. What was
+  spent leaves it 24 hours after it was spent.
+- **A call is refused where what is left would not cover the most it
+  could cost.** Of a list, that is its `count` times the price. It is
+  then charged what it did cost.
+- **A read answered from what the tool keeps costs nothing.** The tool
+  keeps each post and user X gives it, with when. `get_me`, `get_post`
+  and `get_user` answer a kept copy that is young enough, and say when
+  it was fetched. How old it may be is the call's to say, and a day
+  where it does not.
+- **A write that waits for a person costs nothing until X takes it.**
+  One that the quota no longer covers when it is approved fails, and
+  says so.
+- **Every answer of a call to X says what it cost and what is left.**
+- **What a psyop gathers is paid for**, and counted against the same
+  quota.
+- **The queue, the psyops' own tools and the status cost nothing.** A
+  ranking is not X's, and is not counted here.
+- **Prices are in the image.** When X changes them, the image is
+  released again.
 
 ## 10. What it keeps
 
 | Where | What |
 |---|---|
-| The image's database | the X App's client id and secret |
-| This tool's database | the sign-in's tokens, the psyops and when each last ran, the queue, what each psyop delivered, what a failed stage was given, what was done to which post, the writes that wait, and the count of the quota |
+| The image's database | the X App's client id and secret, and which posts and users X charged for in the current UTC day |
+| This tool's database | the sign-in's tokens, the psyops and when each last ran, the queue, what each psyop delivered, what a failed stage was given, what was done to which post, the writes that wait, each post and user X gave it and when, and every count of money spent |
 | Memory | the request it holds open, and the runs in progress |
 
 - **The secrets are kept as they are given.** Whoever can read the
   databases can read them.
+- **A kept post or user is this tool's alone.** An account sees posts
+  that another does not, so no tool answers from another's copies.
 - **A container that stops loses nothing but a run in progress**, which
   the next run takes up.
 
@@ -429,6 +498,8 @@ an unfollow.
 | Discord and Twitch | Not carried over |
 | A reply X refused, posted by hand in the browser | A need, met in the frontend |
 | Writes never approved | `writes` says |
+| A quota of reads and writes for each hour | A quota of dollars for any 24 hours |
+| Psyops run on their intervals | A psyop runs when its agent runs it |
 | No waiting when X limits | It waits |
 | The daemon's wake-up | The message |
 
@@ -446,6 +517,20 @@ an unfollow.
    be made comparable across runs.
 5. **Whether the callback should come straight to the tool**, through
    an exposure, in place of the pasted address.
-6. **Whether X's scopes, limits and billing are today what the old
-   plugin's code takes them to be.** That is to be read from X before
-   anything is built.
+6. **Whether X's scopes and limits are today what the old plugin's
+   code takes them to be.** That is to be read from X before anything
+   is built.
+7. **What X charges for a like, a repost, a follow and an unfollow.**
+   Its price list names none of them. This report takes the first
+   three to be "User Interaction: Create" and the last "Interaction:
+   Delete".
+8. **Whether X charges for what comes beside a post.** A post is read
+   with its author, and X's price list does not say whether that
+   author is a user read. The tool's count is exact only once that is
+   known, and it can be known by comparing a count with the balance X
+   states.
+9. **What a reply to a post that mentions the account costs.** X has a
+   lower price, 0.010, for a post it calls summoned, and does not say
+   here what makes one.
+10. **Whether a write that waits keeps the tool running.** It does
+    while the request for it is held open, and the request is.
