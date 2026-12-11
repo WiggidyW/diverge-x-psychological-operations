@@ -149,6 +149,6 @@ mod tests {
         assert_eq!((document["scope"].clone(), document["mode"].clone()), (serde_json::json!("instance"), serde_json::json!("lazy")));
         // It has a frontend: the browser a person sets it up in.
         assert_eq!(document["frontend"], true);
-        assert_eq!(document["memory"], 1_073_741_824u64);
+        assert_eq!(document["memory"], 1_342_177_280u64);
     }
 }

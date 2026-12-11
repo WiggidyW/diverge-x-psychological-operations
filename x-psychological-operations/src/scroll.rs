@@ -31,6 +31,10 @@
 //! 8. **One psyop is scrolled for at a time**: the tool has one
 //!    browser. What was saved is that psyop's gather's until the
 //!    gather ends, and is forgotten then, however it ends.
+//! 9. **The rest wait in line**, in the order they were called, each
+//!    until the gather before it has ended. A gather's time runs from
+//!    its call, so one still in line when its time runs out is an
+//!    error, and nobody was asked for it.
 
 use std::sync::PoisonError;
 use std::time::Duration;
@@ -116,9 +120,11 @@ pub async fn waited<'a>(state: &'a State, kept: &Kept, timeout: Duration) -> Res
     let Some(source) = kept.psyop.sources.iter().find(|source| source.r#type == SourceType::ForYou) else { return Ok(Waited { took: Duration::ZERO, one: None }) };
     let wanted = source.max_posts.unwrap_or(POSTS);
     let instance = state.store.instance(&state.client).await?;
-    // Rule 8.
-    let Ok(one) = state.scrolling.try_lock() else {
-        return Err("another psyop of this agent is being scrolled for, and the tool has one browser: wait for it, or cancel its run".to_string());
+    let began = Instant::now();
+    let until = began + timeout;
+    // Rules 8 and 9.
+    let Ok(one) = tokio::time::timeout_at(until, state.scrolling.lock()).await else {
+        return Err(format!("the psyop was still in line after {} seconds, behind another of this agent's that is scrolled for: the tool has one browser, and nobody was asked for this one. `run_psyop_gather` joins the line again", timeout.as_secs()));
     };
     // Rule 2.
     if *state.mode.borrow() != Mode::Idle {
@@ -130,8 +136,6 @@ pub async fn waited<'a>(state: &'a State, kept: &Kept, timeout: Duration) -> Res
     let _leaving = Leaving(state);
     let own = state.own()?;
     let text = text(own.agent.name.as_deref(), &kept.name, wanted, asks::frontend(own).as_deref());
-    let began = Instant::now();
-    let until = began + timeout;
     // Rule 3.
     let mut asking = Asking::begun();
     let outcome = loop {
@@ -324,9 +328,10 @@ mod tests {
             until(|| mode(&state) == Mode::Scroll && asks.texts().len() == 2, "a person is asked again").await;
             at_page(&state, &[("105", "50", None)]);
             saved(&state, at(11)).await.expect("saved");
-            // Rule 8: another psyop is not scrolled for meanwhile.
+            // Rule 9: another psyop waits in line meanwhile, and one whose time runs out there asked nobody.
             psyops::set(&state, "other", psyop(json!({ "sources": [{ "type": "for_you", "max_posts": 2 }] })), at(11)).await.expect("set");
-            assert!(run::gather(&state, "other", Duration::from_secs(60), at(11)).await.expect_err("one at a time").contains("another psyop of this agent is being scrolled for"));
+            assert!(run::gather(&state, "other", Duration::from_millis(300), at(11)).await.expect_err("in line").contains("the psyop was still in line after 0 seconds"));
+            assert_eq!((asks.texts().len(), shown(&state).await.expect("a wait")["psyop"].clone(), state.holds.held()), (2, json!("fy"), 30));
             assert_eq!(run::cancel(&state, "fy", at(12)).await, Ok(json!({ "name": "fy", "cancelled": true, "was": "a gather in progress" })));
             assert!(gathering.await.expect("the gather").expect_err("cancelled").contains("the run was cancelled"));
             assert_eq!((mode(&state), asks.withdrawn(1), scrolled(instance).await), (Mode::Idle, true, Ok(0)));
@@ -356,6 +361,51 @@ mod tests {
             saved(&state, at(31)).await.expect("saved");
             assert!(gathering.await.expect("the gather").expect_err("refused").contains("status 401"));
             assert_eq!((mode(&state), scrolled(instance).await, state.holds.held()), (Mode::Idle, Ok(0), 0));
+        });
+    }
+
+    #[test]
+    fn gathers_that_need_a_person_wait_in_line() {
+        block_on(async {
+            let Some((state, x)) = idle("scroll_line").await else { return };
+            let asks = state.asks_fake();
+            psyops::set(&state, "other", psyop(json!({ "sources": [{ "type": "for_you", "max_posts": 1 }] })), at(0)).await.expect("set");
+            let gathering = |name: &'static str| {
+                let state = Arc::clone(&state);
+                tokio::spawn(async move { run::gather(&state, name, Duration::from_secs(3600), at(0)).await })
+            };
+            let scrolled_for = |name: &str| {
+                let scroll = state.scroll.lock().expect("the wait").clone();
+                mode(&state) == Mode::Scroll && scroll.is_some_and(|scroll| scroll.psyop == name)
+            };
+            // Rules 8 and 9: the first is scrolled for, and the second is asked for nothing yet.
+            let first = gathering("fy");
+            until(|| scrolled_for("fy") && asks.texts().len() == 1, "the first is scrolled for").await;
+            let second = gathering("other");
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            assert!(scrolled_for("fy") && asks.texts().len() == 1 && !second.is_finished());
+            // Each holds what it could cost, in line as at the front.
+            assert_eq!(state.holds.held(), 45);
+            // A cancel takes one out of the line, and leaves the one at the front as it is.
+            assert_eq!(run::cancel(&state, "other", at(1)).await.expect("cancelled")["cancelled"], json!(true));
+            assert!(second.await.expect("the gather").expect_err("cancelled").contains("the run was cancelled"));
+            assert!(scrolled_for("fy") && asks.texts().len() == 1 && !asks.withdrawn(0));
+            // In line again, it comes to the front when the first has ended: gathered, and delivered.
+            let second = gathering("other");
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            x.answer(200, answered(&[("201", "7", "a", 50), ("202", "8", "b", 60)], None));
+            at_page(&state, &[("201", "50", None), ("202", "60", None)]);
+            saved(&state, at(2)).await.expect("saved");
+            assert_eq!(first.await.expect("the gather").expect("gathered")["queued"], json!(2));
+            until(|| scrolled_for("other") && asks.texts().len() == 2, "the second is scrolled for").await;
+            assert!(asks.withdrawn(0) && asks.texts()[1].contains("wants 1 posts from its For You feed on X, for its psyop `other`"));
+            // What was saved for the first is not the second's.
+            assert_eq!(shown(&state).await, Some(json!({ "psyop": "other", "saved": 0, "wanted": 1 })));
+            x.answer(200, answered(&[("203", "9", "c", 1)], None));
+            at_page(&state, &[("203", "1", None)]);
+            saved(&state, at(3)).await.expect("saved");
+            assert_eq!(second.await.expect("the gather").expect("gathered")["queued"], json!(1));
+            assert_eq!((mode(&state), asks.withdrawn(1), state.holds.held()), (Mode::Idle, true, 0));
         });
     }
 }

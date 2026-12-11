@@ -469,7 +469,7 @@
       }
     }
   },
-  "memory": 1073741824,
+  "memory": 1342177280,
   "disk": 1073741824,
   "mode": "lazy",
   "scope": "instance",
@@ -996,7 +996,7 @@ without end: each is an id a row, and the second goes with its psyop.
 
 ## What it needs
 
-1 GiB of memory and 1 GiB of disk, and outbound HTTPS to X. Nearly
+1.25 GiB of memory and 1 GiB of disk, and outbound HTTPS to X. Nearly
 all of the memory is the browser's, and is held only while a person
 has the frontend open.
 
