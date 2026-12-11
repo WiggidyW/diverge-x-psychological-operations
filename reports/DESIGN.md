@@ -6,9 +6,11 @@ how an agent reads and writes on X through it, what it caches and what
 it counts as spent, and how posts are gathered and ranked. The tools
 themselves are in [TOOLS.md](TOOLS.md).
 
-This is the tool without its frontend. What a person does, to register
-the X App and to sign an account in, is not built: see
-[what comes later](#12-what-comes-later).
+A person registers the X App and signs an account in through the
+tool's frontend, which is a browser: see
+[the frontend](#12-the-frontend). The image's own document,
+`x-psychological-operations/.diverge/DIVERGE.md`, states each part as
+it is built.
 
 Statements about the old plugin come from its source
 (`psychological-operations` at `fb6e830`). Statements about Diverge
@@ -79,7 +81,7 @@ on the operator's machine.
 | Image | `x-psychological-operations`, a tool |
 | Scope | `instance`: one tool for each agent that declares it |
 | Mode | `lazy`: a call in progress keeps it running |
-| Doors | MCP for its agent |
+| Doors | MCP for its agent, and a frontend for a person |
 | Keeps | its two databases, and nothing on disk |
 | Network | outbound HTTPS to `api.x.com`, and to X's media hosts |
 
@@ -92,7 +94,8 @@ on the operator's machine.
 ```json
 {
   "rankers": { "any_tags": ["ranker"] },
-  "quota_usd": 2.5
+  "quota_usd": 2.5,
+  "requests": [{ "accounts": { "actions": ["request"], "within": "any" } }]
 }
 ```
 
@@ -102,13 +105,16 @@ on the operator's machine.
 - **`quota_usd`** is how many US dollars the agent may spend at X in
   any 24 hours. It is required, so that nobody spends by leaving it
   out. See [the quota](#the-quota).
+- **`requests`** says whom the tool may ask to set it up: each a kind
+  and a reach, as the grok bot agent's argument of that name is. It is
+  required, and an empty list asks nobody.
 
 ### What it asks of the daemon
 
 - To send a message to, and to list, the agents `rankers` reaches.
+- To make a request of whoever `requests` reach.
 
-Nothing else: the tool sends its own agent no message, and asks nobody
-anything.
+Nothing else: the tool sends its own agent no message.
 
 ## 4. The credentials
 
@@ -119,8 +125,8 @@ The tool reads two things, each from where it will be kept.
 | The X App: its client id and secret | the image's database, table `x_app` | every tool of the image on the daemon |
 | The account: its X id, its handle, its tokens, when they expire, their scopes | this tool's database, table `x_account` | nothing |
 
-- **The tool makes both tables, and fills neither.** What registers
-  the X App and signs an account in is [later](#12-what-comes-later).
+- **The frontend fills both**, when a person is done there: see
+  [the frontend](#12-the-frontend).
 - **The X App read is the newest one kept.**
 - **A token is renewed by the tool**: one within 30 seconds of its
   expiry is renewed before a call, with the X App's credentials, and
@@ -190,7 +196,7 @@ in a browser, signed in.
 - **Whatever shows the person X keeps what they scrolled past**: the
   id of each post that went by, in this tool's database, table
   `for_you`. That is the frontend's work, and is
-  [later](#12-what-comes-later). The tool makes the table and reads
+  [later](#what-comes-later). The tool makes the table and reads
   it.
 - **A `for_you` source takes the oldest that wait**, `max_posts` at
   most, reads those posts through the API, paid for and cached as any
@@ -463,18 +469,42 @@ X's pricing page stated them on 2026-12-11:
 | No waiting when X limits | A read says until when, and a pipeline waits |
 | The daemon's wake-up | The answer of the call |
 
-## 12. What comes later
+## 12. The frontend
 
-- **The frontend**, where a person registers the X App and signs the
-  account in. It writes the two tables the tool reads. Until it is
-  built, something else must.
-- **A browser in the frontend**, where a person scrolls X's For You
-  feed, and the ids of the posts that go by are written to the
-  `for_you` table.
-- **Asking a person**, with a request that links to the frontend, when
-  a tool lacks its X App or its account.
-- **Writes a person approves**, and a reply X refused that a person
-  posts by hand.
+The frontend is a browser, in the tool's container, shown in the page
+through VNC, with a draggable panel over it. It is built, and the
+image's document states it in full. In short:
+
+- **A tool is in one of three modes.** With no X App in the image, and
+  holding the image's lock, it is in **X App** mode: the browser is
+  X's developer console, in a profile of its own. With an App and no
+  account, it is in **Account** mode: the browser is x.com, in the
+  agent's profile. Otherwise it is **idle**, and the browser is X,
+  signed in as the agent's account, for a person to use.
+- **A request stands while a mode asks for something**, as the grok
+  bot's does: made again 3 seconds after someone answers it, and
+  withdrawn when the thing is saved.
+- **The X App is asked for by one tool of the image.** A tool that
+  finds none takes a Postgres advisory lock in the image's database,
+  looks again, and only then asks. The others wait.
+- **Nothing a person does is detected.** The panel says what to do,
+  offers what is pasted into X, takes the Client ID and the Client
+  Secret back, and the person clicks Done. The old plugin read X's
+  pages to follow a person through them; this reads none.
+- **Signing in and approving are one mode.** The person signs in,
+  clicks a button, and the tool sends the browser to X's approval
+  page. X sends the browser back to the tool itself, which is in the
+  same container.
+- **The browser runs only while a person has the frontend open**, and
+  the agent's sign-in at x.com is kept in its database between.
+
+### What comes later
+
+- **Reading the For You feed off the page**, as a person scrolls it in
+  that browser: the ids of the posts that go by, written to the
+  `for_you` table the tool already reads.
+- **The replies a person posts by hand**: a reply X refuses through
+  its API, kept for a person to post in that browser.
 
 ## 13. Not known
 
