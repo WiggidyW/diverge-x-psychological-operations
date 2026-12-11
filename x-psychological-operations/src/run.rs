@@ -374,7 +374,7 @@ mod tests {
             let Some((state, x)) = faked("run").await else { return };
             seed(&state, true, Some(at(172_800))).await;
             let fake = state.decisions_fake();
-            fake.rankers.lock().expect("the fake").push(judge());
+            fake.structured_decision_agents.lock().expect("the fake").push(judge());
             psyops::set(&state, "eth", staged(), at(0)).await.expect("set");
             assert!(gather(&state, "none", HOUR, at(0)).await.expect_err("no psyop").contains("there is no psyop named `none`"));
             // Rule 2: no stage before the gather, and none that the psyop has not.
@@ -415,7 +415,7 @@ mod tests {
             let Some((state, x)) = faked("run_fail").await else { return };
             seed(&state, true, Some(at(172_800))).await;
             let fake = state.decisions_fake();
-            fake.rankers.lock().expect("the fake").push(judge());
+            fake.structured_decision_agents.lock().expect("the fake").push(judge());
             psyops::set(&state, "eth", staged(), at(0)).await.expect("set");
             // Nothing to cancel is said, and is no error.
             assert_eq!(cancel(&state, "eth", at(0)).await, Ok(json!({ "name": "eth", "cancelled": false, "was": "nothing: no run of it was begun" })));

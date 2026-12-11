@@ -8,7 +8,7 @@
 //! 2. **A psyop that could not run is refused when it is set**, with
 //!    why: no source, a number out of range, a stage that lacks what
 //!    its kind needs, or a stage whose agent is not one the template's
-//!    `rankers` reach.
+//!    `structured_decision_agents` reach.
 //! 3. **Setting a psyop of a name there is replaces it.** What it
 //!    delivered is still remembered, and a run of it that is begun is
 //!    scrapped, since its stages may not be the same.
@@ -177,7 +177,7 @@ pub struct Stage {
     /// What it is: `bare`, `rate` or `rank`.
     pub r#type: StageType,
     /// The agent it asks, as `{"name": …}` or `{"template": …, "index":
-    /// …}`: one of the template's `rankers`. `rate` and `rank` have
+    /// …}`: one of the template's `structured_decision_agents`. `rate` and `rank` have
     /// one, and `bare` has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<reference::Agent>,
@@ -381,9 +381,9 @@ pub async fn set(state: &State, name: &str, psyop: Psyop, now: DateTime<Utc>) ->
     // Rule 2: who its agents are.
     let asked: Vec<&reference::Agent> = psyop.stages.iter().filter_map(|stage| stage.agent.as_ref()).collect();
     if !asked.is_empty() {
-        let rankers = state.decisions.rankers(&state.client).await?;
-        if let Some(stranger) = asked.into_iter().find(|agent| !rankers.iter().any(|ranker| ranker.is(agent))) {
-            return Err(format!("a stage names the agent {}, which is not one of this tool's rankers: `list_structured_decision_agents` answers who can be named", serde_json::to_string(stranger).unwrap_or_default()));
+        let structured_decision_agents = state.decisions.structured_decision_agents(&state.client).await?;
+        if let Some(stranger) = asked.into_iter().find(|agent| !structured_decision_agents.iter().any(|known| known.is(agent))) {
+            return Err(format!("a stage names the agent {}, which is not one of this tool's structured decision agents: `list_structured_decision_agents` answers who can be named", serde_json::to_string(stranger).unwrap_or_default()));
         }
     }
     // Rule 5.
@@ -466,21 +466,21 @@ pub async fn remove(state: &State, name: &str) -> Result<Value, String> {
 
 /// `list_structured_decision_agents`: the agents a stage may name, as the daemon has
 /// them now.
-pub async fn rankers(state: &State, asked: Asked<'_>) -> Result<Value, String> {
-    let mut all = state.decisions.rankers(&state.client).await?;
+pub async fn structured_decision_agents(state: &State, asked: Asked<'_>) -> Result<Value, String> {
+    let mut all = state.decisions.structured_decision_agents(&state.client).await?;
     all.sort_by(|a, b| (a.template.as_str(), a.index).cmp(&(b.template.as_str(), b.index)));
-    // A ranker is named, as a place in the list, by its template and its index.
+    // An agent is named, as a place in the list, by its template and its index.
     let place = |cursor: &str| -> Result<(String, u64), String> {
-        let no = || format!("`{cursor}` names no ranker: one is `template:index`");
+        let no = || format!("`{cursor}` names no agent: one is `template:index`");
         let (template, index) = cursor.rsplit_once(':').ok_or_else(no)?;
         Ok((template.to_string(), index.parse().map_err(|_| no())?))
     };
     let (page, more_before, more_after) = page::cut(all, asked, |sorted, cursor| {
         let (template, index) = place(cursor)?;
         let at = (template.as_str(), index);
-        Ok((sorted.partition_point(|ranker| (ranker.template.as_str(), ranker.index) < at), sorted.partition_point(|ranker| (ranker.template.as_str(), ranker.index) <= at)))
+        Ok((sorted.partition_point(|known| (known.template.as_str(), known.index) < at), sorted.partition_point(|known| (known.template.as_str(), known.index) <= at)))
     })?;
-    Ok(page::answered("rankers", page.iter().map(|ranker| json!(ranker)).collect(), more_before, more_after))
+    Ok(page::answered("structured_decision_agents", page.iter().map(|known| json!(known)).collect(), more_before, more_after))
 }
 
 /// What is said of a name that is no psyop's.
@@ -491,7 +491,7 @@ pub fn none(name: &str) -> String {
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use crate::decisions::Ranker;
+    use crate::decisions::StructuredDecisionAgent;
     use crate::state::{at, block_on, faked};
 
     /// A psyop, from JSON.
@@ -500,8 +500,8 @@ pub mod tests {
     }
 
     /// The agent `judge`, which the tests' stages name.
-    pub fn judge() -> Ranker {
-        Ranker { name: Some("judge".to_string()), template: "aa11".to_string(), index: 0, tags: vec!["ranker".to_string()] }
+    pub fn judge() -> StructuredDecisionAgent {
+        StructuredDecisionAgent { name: Some("judge".to_string()), template: "aa11".to_string(), index: 0, tags: vec!["structured-decisions".to_string()] }
     }
 
     #[test]
@@ -576,10 +576,10 @@ pub mod tests {
             let Some((state, _x)) = faked("psyops").await else { return };
             let bare = json!({ "sources": [{ "type": "timeline" }], "message": "Look." });
             assert_eq!(set(&state, "b", psyop(bare.clone()), at(0)).await, Ok(json!({ "name": "b", "replaced": false, "max_cost": 1.5 })));
-            // Rule 2: a stage's agent is one of the rankers.
+            // Rule 2: a stage's agent is one of the structured decision agents.
             let ranked = json!({ "sources": [{ "type": "timeline" }], "stages": [{ "type": "rank", "agent": { "name": "judge" }, "instructions": "Which?" }] });
-            assert!(set(&state, "a", psyop(ranked.clone()), at(1)).await.expect_err("no ranker").contains("is not one of this tool's rankers"));
-            state.decisions_fake().rankers.lock().expect("the fake").push(judge());
+            assert!(set(&state, "a", psyop(ranked.clone()), at(1)).await.expect_err("no agent").contains("is not one of this tool's structured decision agents"));
+            state.decisions_fake().structured_decision_agents.lock().expect("the fake").push(judge());
             assert_eq!(set(&state, "a", psyop(ranked), at(1)).await, Ok(json!({ "name": "a", "replaced": false, "max_cost": 1.5 })));
             let by_index = json!({ "sources": [{ "type": "timeline" }], "stages": [{ "type": "rank", "agent": { "template": "aa11", "index": 0 }, "instructions": "Which?" }] });
             assert_eq!(set(&state, "a", psyop(by_index), at(2)).await, Ok(json!({ "name": "a", "replaced": true, "max_cost": 1.5 })));

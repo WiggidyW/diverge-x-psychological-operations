@@ -27,7 +27,7 @@ pub struct Own {
     /// names it by.
     pub template: String,
     /// The agents a psyop's stage may name.
-    pub rankers: agents::Within,
+    pub structured_decision_agents: agents::Within,
     /// The most the agent may spend at X in any 24 hours.
     pub quota: Mills,
 }
@@ -134,7 +134,7 @@ pub fn block_on(test: impl Future<Output = ()>) {
 /// quota of one dollar.
 #[cfg(test)]
 fn own() -> Own {
-    Own { agent: serde_json::from_value(serde_json::json!({ "template": "9f2c", "index": 0, "name": "alice" })).expect("an agent"), template: "77aa".to_string(), rankers: serde_json::from_value(serde_json::json!({ "any_tags": ["ranker"] })).expect("a reach"), quota: 1000 }
+    Own { agent: serde_json::from_value(serde_json::json!({ "template": "9f2c", "index": 0, "name": "alice" })).expect("an agent"), template: "77aa".to_string(), structured_decision_agents: serde_json::from_value(serde_json::json!({ "any_tags": ["structured-decisions"] })).expect("a reach"), quota: 1000 }
 }
 
 /// A test's pace: what takes seconds takes hundredths of one.

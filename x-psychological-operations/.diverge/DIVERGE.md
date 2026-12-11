@@ -9,8 +9,8 @@
     "description": "The arguments a tool of this image is made with: who may rank for\nit, how much it may spend, and whom it may ask.",
     "type": "object",
     "properties": {
-      "rankers": {
-        "description": "The agents a psyop's stage may name, to rank its posts: a reach\nover the daemon's agents, as a grant's `within` states one.\n`\"any\"`, `{\"agents\": [{\"template\": …, \"index\": …}]}`, or tags, as\n`{\"any_tags\": [\"ranker\"]}`. The tool may send those agents a\nstructured decision, and list them, and no others.",
+      "structured_decision_agents": {
+        "description": "The agents a psyop's stage may name, to rank its posts: a reach\nover the daemon's agents, as a grant's `within` states one.\n`\"any\"`, `{\"agents\": [{\"template\": …, \"index\": …}]}`, or tags, as\n`{\"any_tags\": [\"structured-decisions\"]}`. The tool may send those agents a\nstructured decision, and list them, and no others.",
         "$ref": "#/$defs/AgentsWithin"
       },
       "quota_usd": {
@@ -28,7 +28,7 @@
     },
     "additionalProperties": false,
     "required": [
-      "rankers",
+      "structured_decision_agents",
       "quota_usd",
       "requests"
     ],
@@ -510,14 +510,14 @@ It is a dependency tool. An agent's image declares it:
   "extra_memory": 0,
   "extra_disk": 0,
   "arguments": {
-    "rankers": { "any_tags": ["ranker"] },
+    "structured_decision_agents": { "any_tags": ["structured-decisions"] },
     "quota_usd": 2.5,
     "requests": [{ "accounts": { "actions": ["request"], "within": "any" } }]
   }
 }
 ```
 
-- **`rankers`** is which agents a psyop's stage may ask to rank: a
+- **`structured_decision_agents`** is which agents a psyop's stage may ask to rank: a
   reach over the daemon's agents, as a grant's `within` states one.
   `"any"`, `{"agents": [{"template": …, "index": …}]}`, or tags.
 - **`quota_usd`** is the most the agent may spend at X in any 24
@@ -1071,11 +1071,11 @@ without end: each is an id a row, and the second goes with its psyop.
 all of the memory is the browser's, and is held only while a person
 has the frontend open.
 
-Of the daemon, one grant over the agents `rankers` reaches, and one
+Of the daemon, one grant over the agents `structured_decision_agents` reaches, and one
 for each of `requests`:
 
 ```json
-{ "agents": { "actions": ["message", "list"], "within": { "any_tags": ["ranker"] } } }
+{ "agents": { "actions": ["message", "list"], "within": { "any_tags": ["structured-decisions"] } } }
 { "accounts": { "actions": ["request"], "within": "any" } }
 ```
 

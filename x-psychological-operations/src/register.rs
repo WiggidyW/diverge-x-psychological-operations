@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use crate::arguments::{Arguments, Request as Asked};
 use crate::state::{Own, Shared};
 
-/// What the tool asks of the daemon, over the agents `rankers` reaches
+/// What the tool asks of the daemon, over the agents `structured_decision_agents` reaches
 /// and no others:
 ///
 /// - **To send one a message**, which is how a psyop's stage puts a
@@ -26,8 +26,8 @@ use crate::state::{Own, Shared};
 /// which is how a person is asked to set the tool up.
 ///
 /// It asks nothing over its own agent: it sends it no message.
-fn permissions(rankers: &agents::Within, requests: Vec<Asked>) -> Vec<Grant> {
-    let mut permissions = vec![Grant::Agents(agents::Permission::Over { actions: vec![agents::Over::Message, agents::Over::List], within: rankers.clone() })];
+fn permissions(structured_decision_agents: &agents::Within, requests: Vec<Asked>) -> Vec<Grant> {
+    let mut permissions = vec![Grant::Agents(agents::Permission::Over { actions: vec![agents::Over::Message, agents::Over::List], within: structured_decision_agents.clone() })];
     permissions.extend(requests.into_iter().map(Grant::from));
     permissions
 }
@@ -62,9 +62,9 @@ pub async fn register(State(state): State<Shared>, Json(request): Json<Request>)
     let quota = arguments.quota().map_err(refused)?;
     // Rule 2.
     let agent = agent(&request).map_err(|why| (StatusCode::BAD_REQUEST, Json(json!({ "kind": "owner", "error": why }))))?;
-    let permissions = permissions(&arguments.rankers, arguments.requests);
+    let permissions = permissions(&arguments.structured_decision_agents, arguments.requests);
     // Rule 3.
-    if state.own.set(Own { agent, template: request.template.clone(), rankers: arguments.rankers, quota }).is_err() {
+    if state.own.set(Own { agent, template: request.template.clone(), structured_decision_agents: arguments.structured_decision_agents, quota }).is_err() {
         return Err((StatusCode::CONFLICT, Json(json!({ "kind": "registered", "error": "already registered, and it never changes" }))));
     }
     // Rule 4. From now on the tool asks for what it lacks.
@@ -79,11 +79,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_tool_asks_to_message_and_list_its_rankers_and_to_ask_whom_it_may() {
-        let rankers: agents::Within = serde_json::from_value(json!({ "any_tags": ["ranker"] })).expect("a reach");
-        assert_eq!(serde_json::to_value(permissions(&rankers, Vec::new())).expect("the grants are JSON"), json!([{ "agents": { "actions": ["message", "list"], "within": { "any_tags": ["ranker"] } } }]));
+    fn the_tool_asks_to_message_and_list_its_structured_decision_agents_and_to_ask_whom_it_may() {
+        let structured_decision_agents: agents::Within = serde_json::from_value(json!({ "any_tags": ["structured-decisions"] })).expect("a reach");
+        assert_eq!(serde_json::to_value(permissions(&structured_decision_agents, Vec::new())).expect("the grants are JSON"), json!([{ "agents": { "actions": ["message", "list"], "within": { "any_tags": ["structured-decisions"] } } }]));
         let requests: Vec<Asked> = serde_json::from_value(json!([{ "accounts": { "actions": ["request"], "within": "any" } }])).expect("requests");
-        assert_eq!(serde_json::to_value(permissions(&rankers, requests)).expect("the grants are JSON")[1], json!({ "accounts": { "actions": ["request"], "within": "any" } }));
+        assert_eq!(serde_json::to_value(permissions(&structured_decision_agents, requests)).expect("the grants are JSON")[1], json!({ "accounts": { "actions": ["request"], "within": "any" } }));
     }
 
     fn registration(which: Value) -> Request {

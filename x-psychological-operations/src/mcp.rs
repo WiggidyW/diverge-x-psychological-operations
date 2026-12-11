@@ -334,7 +334,7 @@ pub fn all() -> Vec<Tool> {
              A stage that fails is an error that says why, and changes nothing: it is still the next step, and may be run again. No post is delivered twice by one psyop.",
         ),
         tool::<Named>("run_psyop_cancel", "Scrap a psyop's run, by the psyop's `name`: what it gathered, what a person saved for it from For You, and a step of it in progress, which is stopped. Nothing is queued. Answers `cancelled`, whether there was anything to scrap, and `was`, what it was. A new run then begins with `run_psyop_gather`. What gathering cost is not given back."),
-        tool::<Listing>("list_structured_decision_agents", &format!("The agents a psyop's stage may name as its `agent`, as `rankers`: each with its `name`, its `template`, its `index` and its `tags`. They are the agents this tool's template lets it ask. Whether one of them answers structured decisions, which ranking needs, is not known until it is asked. `after` and `before` are a `template:index`. {LISTS} It costs nothing.")),
+        tool::<Listing>("list_structured_decision_agents", &format!("The agents a psyop's stage may name as its `agent`, as `structured_decision_agents`: each with its `name`, its `template`, its `index` and its `tags`. They are the agents this tool's template lets it ask. Whether one of them answers structured decisions, which ranking needs, is not known until it is asked. `after` and `before` are a `template:index`. {LISTS} It costs nothing.")),
         tool::<Nothing>(
             "get_status",
             "This tool's status. It takes nothing. Answers `set_up`, whether X can be called, and where it cannot, `missing`: the X App, the account, or both. Then the `account`'s handle, the `quota`, what was `spent` in the last 24 hours, what is `left`, and what of that is `held` by calls that run now and left to no other, in US dollars, `frees`, when the oldest of that spending leaves the 24 hours, `queued`, how many posts are in the queue, `write_queue`, how many replies and quotes wait for a person to post them, and `for_you`, how many posts a person has saved from X's For You feed for the psyop whose gather waits for them. \
@@ -415,7 +415,7 @@ async fn answer(state: &Shared, name: &str, arguments: JsonObject) -> Result<Ans
                 "list_delivery_queue" => queue::read(state, asked).await,
                 "list_psyops" => psyops::list(state, asked).await,
                 "list_write_queue" => crate::deliver::list(state, asked).await,
-                _ => psyops::rankers(state, asked).await,
+                _ => psyops::structured_decision_agents(state, asked).await,
             }
             .map(Answered::Value)
         }

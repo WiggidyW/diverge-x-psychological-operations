@@ -93,13 +93,13 @@ on the operator's machine.
 
 ```json
 {
-  "rankers": { "any_tags": ["ranker"] },
+  "structured_decision_agents": { "any_tags": ["structured-decisions"] },
   "quota_usd": 2.5,
   "requests": [{ "accounts": { "actions": ["request"], "within": "any" } }]
 }
 ```
 
-- **`rankers`** says which agents the tool may send a structured
+- **`structured_decision_agents`** says which agents the tool may send a structured
   decision to: a reach over agents, by tags or by a list. A pipeline's
   stage names one of them.
 - **`quota_usd`** is how many US dollars the agent may spend at X in
@@ -111,7 +111,7 @@ on the operator's machine.
 
 ### What it asks of the daemon
 
-- To send a message to, and to list, the agents `rankers` reaches.
+- To send a message to, and to list, the agents `structured_decision_agents` reaches.
 - To make a request of whoever `requests` reach.
 
 Nothing else: the tool sends its own agent no message.
@@ -307,7 +307,7 @@ each answered with numbers and never with words.
 
 ### The agent that ranks
 
-- **It is one the template's `rankers` reaches**, named in the stage by
+- **It is one the template's `structured_decision_agents` reaches**, named in the stage by
   its name or by its template and index. Another is refused when the
   psyop is set, and `list_structured_decision_agents` answers who can be named.
 - **Its image must answer structured decisions.** Of the agents there

@@ -19,7 +19,7 @@
 //!    the agent's run ended and it answered nothing.
 //! 4. **Nothing is timed.** The watch ends when the agent's run does.
 //! 5. **The agents that may be asked are what the daemon lists** to
-//!    this tool: those its `rankers` reach, and no others.
+//!    this tool: those its `structured_decision_agents` reach, and no others.
 
 use std::collections::HashMap;
 
@@ -38,7 +38,7 @@ use crate::daemon::Daemon;
 
 /// An agent that may be asked: rule 5.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Ranker {
+pub struct StructuredDecisionAgent {
     /// Its name, where it has one: `{"name": …}` names it in a stage.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -50,7 +50,7 @@ pub struct Ranker {
     pub tags: Vec<String>,
 }
 
-impl Ranker {
+impl StructuredDecisionAgent {
     /// Whether `agent` names this one.
     pub fn is(&self, agent: &reference::Agent) -> bool {
         match agent {
@@ -77,10 +77,10 @@ pub struct Decisions {
 impl Decisions {
     /// The agents that may be asked, as the daemon has them now: rule
     /// 5.
-    pub async fn rankers(&self, client: &Client) -> Result<Vec<Ranker>, String> {
+    pub async fn structured_decision_agents(&self, client: &Client) -> Result<Vec<StructuredDecisionAgent>, String> {
         #[cfg(test)]
         if let Some(fake) = &self.fake {
-            return Ok(fake.rankers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone());
+            return Ok(fake.structured_decision_agents.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone());
         }
         let request = list::client::request::Frame::default();
         let (mut stream, _cancel) = self
@@ -90,11 +90,11 @@ impl Decisions {
                 async move { list::client::execute::execute(&handle, &request).await }
             })
             .await?;
-        let mut rankers = Vec::new();
+        let mut structured_decision_agents = Vec::new();
         loop {
             match stream.next().await {
-                Some(Ok(list::server::response::Frame::Added(agent))) => rankers.push(Ranker { name: agent.name, template: agent.template, index: agent.index, tags: agent.tags }),
-                Some(Ok(list::server::response::Frame::Listed)) => return Ok(rankers),
+                Some(Ok(list::server::response::Frame::Added(agent))) => structured_decision_agents.push(StructuredDecisionAgent { name: agent.name, template: agent.template, index: agent.index, tags: agent.tags }),
+                Some(Ok(list::server::response::Frame::Listed)) => return Ok(structured_decision_agents),
                 // No grant lets the tool list any agent: it reaches none.
                 Some(Ok(list::server::response::Frame::Forbidden)) => return Ok(Vec::new()),
                 Some(Ok(list::server::response::Frame::Error(error))) => return Err(format!("the daemon could not list the agents: {}", error.0)),
@@ -136,7 +136,7 @@ impl Decisions {
                 // Rule 3.
                 Some(Ok(Frame::NoStructuredDecisions)) => return Err("that agent's image answers no structured decisions, so it cannot rank".to_string()),
                 Some(Ok(Frame::UnsupportedModalities(lacking))) => return Err(format!("that agent's image does not take what the decision holds: {}. A stage with `images` needs an agent that takes pictures", serde_json::to_string(&lacking).unwrap_or_default())),
-                Some(Ok(Frame::Forbidden)) => return Err("the daemon does not let this tool message that agent: it is not among the template's `rankers`".to_string()),
+                Some(Ok(Frame::Forbidden)) => return Err("the daemon does not let this tool message that agent: it is not among the template's `structured_decision_agents`".to_string()),
                 Some(Ok(Frame::NoChat)) => return Err("the daemon answered a decision as though it were a chat message".to_string()),
                 Some(Ok(Frame::Dropped)) => return Err("the agent took the decision, and its run ended with nothing kept of it".to_string()),
                 Some(Ok(Frame::Error(error))) => return Err(format!("the daemon could not put the decision to the agent: {}", error.0)),
@@ -168,7 +168,7 @@ pub mod fake {
     #[derive(Default)]
     pub struct Fake {
         /// The agents that may be asked.
-        pub rankers: Mutex<Vec<Ranker>>,
+        pub structured_decision_agents: Mutex<Vec<StructuredDecisionAgent>>,
         /// Every decision put, in order.
         pub put: Mutex<Vec<Put>>,
         /// How decisions are answered. With none, they are refused.
