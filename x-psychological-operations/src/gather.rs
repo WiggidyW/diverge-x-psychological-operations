@@ -23,10 +23,15 @@
 //!    API does not give that feed. The ids of the posts a person saw
 //!    in it are put in the instance's table `for_you` by whatever
 //!    shows the person X, which is not this program. The source takes
-//!    the oldest of them, `max_posts` at most, reads those posts
+//!    the newest of them, `max_posts` at most, reads those posts
 //!    through the API, as any read is made, and clears what it took.
 //!    Where nobody has scrolled, it gives nothing, and waits for
 //!    nobody.
+//! 9. **What a For You source does not take is not kept for a later
+//!    run**, as no other source keeps anything from one run to the
+//!    next: the ids past `max_posts` are cleared, unread and unpaid
+//!    for. Only what a run meant to take and the quota did not cover
+//!    stays, since X cannot be asked for it again.
 
 use std::cmp::Reverse;
 use std::collections::HashSet;
@@ -100,13 +105,18 @@ async fn patient<T, A: Future<Output = Result<T, Failure>>>(ask: impl Fn() -> A)
     }
 }
 
-/// What the For You source gives: rule 8, and rules 2 to 5 as of any
-/// source.
+/// What the For You source gives: rules 8 and 9, and rules 2 to 5 as
+/// of any source.
 async fn for_you(state: &State, ready: &Ready, source: &Source, cost: &mut Mills, stopped: &mut Option<String>, now: DateTime<Utc>) -> Result<Vec<Post>, Failure> {
     let instance = state.store.instance(&state.client).await?;
-    let most = i64::try_from(source.max_posts.unwrap_or(POSTS)).unwrap_or(i64::MAX);
-    let rows = sqlx::query("select post_id from for_you order by seen, post_id limit $1").bind(most).fetch_all(instance).await.map_err(failed)?;
-    let scrolled: Vec<String> = rows.iter().map(|row| row.try_get("post_id").map_err(failed)).collect::<Result<_, _>>()?;
+    let most = usize::try_from(source.max_posts.unwrap_or(POSTS)).unwrap_or(usize::MAX);
+    let rows = sqlx::query("select post_id from for_you order by seen desc, post_id desc").fetch_all(instance).await.map_err(failed)?;
+    let mut scrolled: Vec<String> = rows.iter().map(|row| row.try_get("post_id").map_err(failed)).collect::<Result<_, _>>()?;
+    // Rule 9.
+    let extras = scrolled.split_off(most.min(scrolled.len()));
+    if !extras.is_empty() {
+        sqlx::query("delete from for_you where post_id = any($1)").bind(&extras).execute(instance).await.map_err(failed)?;
+    }
     let mut kept = Vec::new();
     for taken in scrolled.chunks(100) {
         // What is no post's id is taken, and asked of nobody.
@@ -283,17 +293,26 @@ mod tests {
             // A person scrolled past four posts, and something that is no id.
             sqlx::query("insert into for_you (post_id, seen) values ('31', $1), ('32', $2), ('not-an-id', $2), ('33', $3), ('34', $4)").bind(at(1)).bind(at(2)).bind(at(3)).bind(at(4)).execute(instance).await.expect("scrolled");
             assert_eq!(scrolled(instance).await, Ok(5));
-            // X has two of the first three it is asked for, and gives them out of order.
-            fake.answer(200, answered(&[("32", "8", "b", 0), ("31", "7", "a", 4)], None));
+            // X has the two newest it is asked for, and gives them out of order.
+            fake.answer(200, answered(&[("33", "8", "b", 0), ("34", "7", "a", 4)], None));
             let gathered = gather(&state, &ready, "fy", &it, at(10)).await.expect("gathered");
-            // The oldest three are taken, the one that is no id among them, and the filter kept one.
-            assert_eq!((gathered.posts.iter().map(|post| post.id.as_str()).collect::<Vec<_>>(), gathered.cost), (vec!["31"], 30));
-            assert_eq!(fake.calls(), [format!("GET {}", calls::posts(&["31", "32"]))]);
-            // What was taken is cleared, whatever came of it, and the rest waits.
-            assert_eq!(scrolled(instance).await, Ok(2));
-            fake.answer(200, answered(&[("33", "7", "c", 2), ("34", "7", "d", 2)], None));
-            let rest = gather(&state, &ready, "fy", &it, at(20)).await.expect("gathered");
-            assert_eq!((rest.posts.iter().map(|post| post.id.as_str()).collect::<Vec<_>>(), scrolled(instance).await), (vec!["33", "34"], Ok(0)));
+            // The newest three are taken, the one that is no id among them, and the filter kept one.
+            assert_eq!((gathered.posts.iter().map(|post| post.id.as_str()).collect::<Vec<_>>(), gathered.cost), (vec!["34"], 30));
+            assert_eq!(fake.calls(), [format!("GET {}", calls::posts(&["34", "33"]))]);
+            // Rule 9: what was taken is cleared, whatever came of it, and so is what was not.
+            assert_eq!(scrolled(instance).await, Ok(0));
+            // What is scrolled past afterwards is the next run's.
+            sqlx::query("insert into for_you (post_id, seen) values ('41', $1)").bind(at(30)).execute(instance).await.expect("scrolled");
+            fake.answer(200, answered(&[("41", "7", "c", 2)], None));
+            let next = gather(&state, &ready, "fy", &it, at(40)).await.expect("gathered");
+            assert_eq!((next.posts.iter().map(|post| post.id.as_str()).collect::<Vec<_>>(), scrolled(instance).await), (vec!["41"], Ok(0)));
+            // What a run meant to take and the quota did not cover stays: of a dollar,
+            // little is left by a quota this small, and a batch of three could cost 0.045.
+            sqlx::query("insert into for_you (post_id, seen) values ('51', $1), ('52', $1), ('53', $1), ('54', $1)").bind(at(50)).execute(instance).await.expect("scrolled");
+            sqlx::query("insert into x_spent (at, call, mills) values ($1, 'test', 960)").bind(at(50)).execute(instance).await.expect("spent");
+            let short = gather(&state, &ready, "fy", &it, at(60)).await.expect("gathered");
+            assert!(short.posts.is_empty() && short.stopped.is_some());
+            assert_eq!(scrolled(instance).await, Ok(3));
         });
     }
 

@@ -805,9 +805,11 @@ stated it on 2026-12-11.
 - **`search`**, with its `query`; **`timeline`**; **`mentions`**;
   **`for_you`**. A psyop has 1 to 10.
 - **`for_you`** is the posts a person scrolled past in X's For You
-  feed. It takes the oldest that wait, `max_posts` at most, reads
-  them through the API, which is paid for as any read is, and clears
-  what it took. Where nobody has scrolled, it gives nothing: a run
+  feed. It takes the newest of them, `max_posts` at most, and reads
+  them through the API, which is paid for as any read is. What it
+  does not take is not kept for a later run, as no source keeps
+  anything from one run to the next: those are cleared, unread and
+  unpaid for. Where nobody has scrolled, it gives nothing: a run
   waits for nobody.
 - **`max_posts`** is how many a source reads at most: 100 where
   absent, 500 at most.

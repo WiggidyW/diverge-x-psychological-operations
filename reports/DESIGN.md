@@ -198,9 +198,13 @@ in a browser, signed in.
   `for_you`. That is the frontend's work, and is
   [later](#what-comes-later). The tool makes the table and reads
   it.
-- **A `for_you` source takes the oldest that wait**, `max_posts` at
+- **A `for_you` source takes the newest that wait**, `max_posts` at
   most, reads those posts through the API, paid for and cached as any
   read is, and clears what it took, whatever came of it.
+- **What it does not take is cleared too**, unread and unpaid for. No
+  source keeps anything from one run to the next. Only what a run
+  meant to take and the quota did not cover stays, since X cannot be
+  asked for it again.
 - **Where nobody has scrolled, it gives nothing.** A run waits for
   nobody. The old plugin opened the browser as the psyop ran, and
   held the run until a person closed it.
