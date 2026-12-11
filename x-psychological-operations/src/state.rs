@@ -1,12 +1,14 @@
 //! What every door of the program shares.
 
-use std::sync::{Arc, OnceLock};
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use diverge_sdk::container_proxy::inside::Client;
 use diverge_sdk::daemon::key;
 use diverge_sdk::shared::permission::agents;
 
 use crate::arguments::Mills;
+use crate::decisions::Decisions;
 use crate::store::Store;
 use crate::x::client::X;
 
@@ -22,7 +24,7 @@ pub struct Own {
 }
 
 /// The container's own: its client of the proxy beside it, its two
-/// databases, and X.
+/// databases, X, and the daemon.
 #[derive(Default)]
 pub struct State {
     /// The proxy, as one client: the daemon and Postgres.
@@ -31,6 +33,13 @@ pub struct State {
     pub store: Store,
     /// X's API.
     pub x: X,
+    /// The daemon: the agents that rank, and decisions put to them.
+    pub decisions: Decisions,
+    /// The psyops that run now, by name.
+    pub running: Mutex<HashSet<String>>,
+    /// The daemon's part in a test, where a test plays it.
+    #[cfg(test)]
+    pub ranking: Option<Arc<crate::decisions::fake::Fake>>,
     /// What this tool is, once it is registered.
     pub own: OnceLock<Own>,
     /// Held by whoever renews the account's token, so that one does at
@@ -42,6 +51,12 @@ impl State {
     /// What this tool is. Before its registration, nothing is.
     pub fn own(&self) -> Result<&Own, String> {
         self.own.get().ok_or_else(|| "this tool is not registered yet".to_string())
+    }
+
+    /// The daemon's part, which a test plays.
+    #[cfg(test)]
+    pub fn decisions_fake(&self) -> Arc<crate::decisions::fake::Fake> {
+        self.ranking.clone().expect("a test's state")
     }
 }
 
@@ -75,7 +90,8 @@ pub async fn faked(what: &str) -> Option<(Shared, Arc<crate::x::client::fake::Fa
     let instance = crate::store::fresh(&format!("{what}_instance")).await?;
     let image = crate::store::fresh(&format!("{what}_image")).await?;
     let (fake, base) = crate::x::client::fake::started().await;
-    let state = Arc::new(State { store: Store::at(instance, image), x: X::at(base), ..State::default() });
+    let ranking = Arc::new(crate::decisions::fake::Fake::default());
+    let state = Arc::new(State { store: Store::at(instance, image), x: X::at(base), decisions: Decisions::of(ranking.clone()), ranking: Some(ranking), ..State::default() });
     state.own.set(own()).expect("set once");
     Some((state, fake))
 }

@@ -19,6 +19,7 @@ diverge-sdk = { workspace = true }
 axum = { workspace = true }
 base64 = { workspace = true }
 chrono = { workspace = true }
+futures-util = { workspace = true }
 reqwest = { workspace = true }
 rmcp = { workspace = true }
 schemars = { workspace = true }

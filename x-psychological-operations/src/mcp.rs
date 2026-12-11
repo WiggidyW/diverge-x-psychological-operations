@@ -16,9 +16,12 @@ use serde_json::Value;
 
 use crate::NAME;
 use crate::cache::age;
+use crate::page::Asked;
+use crate::psyops::{self, Psyop};
 use crate::read::{self, Posts};
 use crate::state::Shared;
 use crate::write::{self, Act, Posting};
+use crate::{queue, run};
 
 /// What a tool with no parameters takes.
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -180,6 +183,52 @@ pub struct Handle {
     pub handle: String,
 }
 
+/// What `read_queue`, `list_psyops` and `list_rankers` take.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Listing {
+    /// List only what is after this one: the last of one answer, to
+    /// have the next page.
+    #[serde(default)]
+    pub after: Option<String>,
+    /// List only what is before this one. Alone, it asks for the page
+    /// that ends just before it.
+    #[serde(default)]
+    pub before: Option<String>,
+    /// How many to answer at most. Absent, 50.
+    #[serde(default)]
+    pub count: Option<u64>,
+}
+
+/// What `mark_handled` takes.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Handled {
+    /// The posts to remove from the queue, by id.
+    pub post_ids: Vec<String>,
+}
+
+/// What `set_psyop` takes.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetPsyop {
+    /// The psyop's name: 1 to 100 characters.
+    pub name: String,
+    /// The psyop.
+    pub psyop: Psyop,
+}
+
+/// What `get_psyop`, `remove_psyop` and `run_psyop` take.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Named {
+    /// The psyop's name.
+    pub name: String,
+}
+
+/// What every tool that lists the tool's own things says of its pages.
+const LISTS: &str = "`count` is how many to answer at most, 50 where absent. `more_after` says there are more: ask again with `after` the last one answered. `before` asks for the page that ends just before one, and `more_before` says there are some before the page.";
+
 /// What every tool that writes to X says of money.
 const WRITES: &str = "It is charged when X takes it, and the answer states `cost` and `left`, of this agent's quota for 24 hours, in US dollars. One the quota would not cover is refused, and one X refuses is an error with X's reason, which costs nothing.";
 
@@ -225,6 +274,26 @@ pub fn all() -> Vec<Tool> {
         tool::<On>("bookmark_post", &format!("Bookmark a post. Costs 0.005. {WRITES}")),
         tool::<Handle>("follow_user", &format!("Follow a user, by its `handle`. A user is followed once, until it is unfollowed: a second follow is refused, and costs nothing. Costs 0.015, and 0.010 for reading the user where the cache does not have it. {WRITES}")),
         tool::<Handle>("unfollow_user", &format!("Unfollow a user, by its `handle`, which may then be followed again. Costs 0.010, and 0.010 for reading the user where the cache does not have it. {WRITES}")),
+        tool::<Listing>("read_queue", &format!("The posts in this agent's queue, which its psyops put there, in the order they came, as `posts`: each with its `post_id`, its `score`, the `psyop` that delivered it, that psyop's `message`, and when it was `queued`. Reading removes nothing: `mark_handled` does. `after` and `before` are a `post_id`. {LISTS} It costs nothing.")),
+        tool::<Handled>("mark_handled", "Remove posts from the queue, by `post_ids`: those this agent has dealt with. All of them or none: one that is not in the queue is an error that names it, and nothing is removed. Answers how many were `removed` and how many are still `queued`. It costs nothing."),
+        tool::<SetPsyop>(
+            "set_psyop",
+            "Make a psyop, a pipeline that gathers posts from X, ranks them, and puts what passes in this agent's queue, or replace the one of that `name`, which keeps what it delivered. `psyop` has `sources`, 1 to 10, each `{\"type\": \"search\", \"query\": …}`, `{\"type\": \"timeline\"}` or `{\"type\": \"mentions\"}`, with `max_posts`, 100 where absent, a `priority`, lower first, and a `filter` of `min_likes`, `max_likes`, and the same of `reposts`, `replies` and `views`, and `min_age_seconds`, `max_age_seconds`; \
+             `sort`, how posts of one priority are ordered: `newest`, `oldest`, `likes`, `reposts`, `replies`; `stages`, 5 at most, in order; and `message`, what this agent reads beside each post queued. \
+             A stage is `{\"type\": \"bare\"}`, which asks nobody; `{\"type\": \"rate\", \"agent\": …, \"instructions\": …, \"levels\": […]}`, which asks an agent which of `levels`, from least to most, each post is, and scores it 0 at the first and 1 at the last; or `{\"type\": \"rank\", \"agent\": …, \"instructions\": …}`, which asks an agent which of a `pool` of posts, 10 where absent, over `rounds`, 3 where absent, and scores each by how it was chosen. \
+             `agent` is one `list_rankers` answers, as `{\"name\": …}`. `author`, `metrics` and `images` have the agent shown who wrote a post, its counts and its pictures. `output_threshold` keeps posts at or above a score, and `output_top`, `{\"type\": \"fixed\", \"value\": 5}` or `{\"type\": \"fraction\", \"value\": 0.2}`, the best few. \
+             Refused, with why, where it could not run. It runs only when `run_psyop` runs it. Answers the `name` and `replaced`. It costs nothing.",
+        ),
+        tool::<Named>("get_psyop", "A psyop, by its `name`: the `psyop` as it was set, when it was `set_at`, whether it is `running`, when it `last_ran`, and its `last_outcome`: how many posts were `gathered`, how many `passed` each stage, how many were `queued` and what it `cost`, or the `stage` it failed at and `why`. `resumes` says a failed stage's posts are kept, and the next run begins there. It costs nothing."),
+        tool::<Listing>("list_psyops", &format!("This agent's psyops, by name, as `psyops`: each with its `name`, how many `sources` and `stages` it has, whether it is `running`, when it `last_ran` and its `last_outcome`. `after` and `before` are a name. {LISTS} It costs nothing.")),
+        tool::<Named>("remove_psyop", "Remove a psyop, by its `name`, and what it remembers of what it delivered. The posts it put in the queue stay. Refused while it runs. It costs nothing."),
+        tool::<Named>(
+            "run_psyop",
+            "Run a psyop now, by its `name`, and answer when the run has ended. It takes as long as the run takes: gathering reads X, and a stage that asks an agent waits for that agent, however long it takes. \
+             Answers `ended`, `delivered`; how many posts were `gathered`; how many `passed` each stage; how many were `queued`, and how many are `in_queue`; and `cost`, what gathering cost, in US dollars, which counts against this agent's quota as any read does. `gathering_stopped` says the quota ended the gathering early, and the run went on with what it had. \
+             A run that fails is an error that says at which stage and why; what that stage was given is kept, and the next run begins there, gathering nothing again. One run of a psyop at a time. No post is delivered twice by one psyop. To run one later, or without waiting, have Background call this.",
+        ),
+        tool::<Listing>("list_rankers", &format!("The agents a psyop's stage may name as its `agent`, as `rankers`: each with its `name`, its `template`, its `index` and its `tags`. They are the agents this tool's template lets it ask. Whether one of them answers structured decisions, which ranking needs, is not known until it is asked. `after` and `before` are a `template:index`. {LISTS} It costs nothing.")),
         tool::<Nothing>(
             "get_status",
             "This tool's status. It takes nothing. Answers `set_up`, whether X can be called, and where it cannot, `missing`: the X App, the account, or both. Then the `account`'s handle, the `quota`, what was `spent` in the last 24 hours and what is `left`, in US dollars, `frees`, when the oldest of that spending leaves the 24 hours, and `queued`, how many posts are in the queue. \
@@ -298,6 +367,24 @@ async fn answer(state: &Shared, name: &str, arguments: JsonObject) -> Result<Ans
             value(write::act(state, act, &parameters::<On>(arguments)?.post_id, now).await)
         }
         "follow_user" | "unfollow_user" => value(write::follow(state, &parameters::<Handle>(arguments)?.handle, name == "unfollow_user", now).await),
+        "read_queue" | "list_psyops" | "list_rankers" => {
+            let Listing { after, before, count } = parameters(arguments)?;
+            let asked = Asked { after: after.as_deref(), before: before.as_deref(), count };
+            match name {
+                "read_queue" => queue::read(state, asked).await,
+                "list_psyops" => psyops::list(state, asked).await,
+                _ => psyops::rankers(state, asked).await,
+            }
+            .map(Answered::Value)
+        }
+        "mark_handled" => queue::handled(state, &parameters::<Handled>(arguments)?.post_ids).await.map(Answered::Value),
+        "set_psyop" => {
+            let SetPsyop { name, psyop } = parameters(arguments)?;
+            psyops::set(state, &name, psyop, now).await.map(Answered::Value)
+        }
+        "get_psyop" => psyops::get(state, &parameters::<Named>(arguments)?.name).await.map(Answered::Value),
+        "remove_psyop" => psyops::remove(state, &parameters::<Named>(arguments)?.name).await.map(Answered::Value),
+        "run_psyop" => run::run(state, &parameters::<Named>(arguments)?.name, now).await.map(Answered::Value),
         "get_status" => {
             let Nothing {} = parameters(arguments)?;
             value(read::get_status(state, now).await)
@@ -360,7 +447,7 @@ mod tests {
     fn every_tool_is_named_once_and_no_description_breaks_a_line() {
         let all = all();
         let mut names: Vec<&str> = all.iter().map(|tool| tool.name.as_ref()).collect();
-        assert_eq!(names.len(), 20);
+        assert_eq!(names.len(), 28);
         names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), all.len());

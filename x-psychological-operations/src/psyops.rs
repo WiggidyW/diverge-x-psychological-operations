@@ -1,0 +1,561 @@
+//! A psyop: a pipeline the agent makes, which gathers posts from X,
+//! ranks them in stages, and puts what passes in the agent's queue.
+//!
+//! The rules:
+//!
+//! 1. **A psyop is its sources, how they are sorted, its stages, and a
+//!    message.** It is the agent's own, kept by its name.
+//! 2. **A psyop that could not run is refused when it is set**, with
+//!    why: no source, a number out of range, a stage that lacks what
+//!    its kind needs, or a stage whose agent is not one the template's
+//!    `rankers` reach.
+//! 3. **Setting a psyop of a name there is replaces it.** What it
+//!    delivered is still remembered, and what a failed stage was given
+//!    is forgotten, since its stages may not be the same.
+//! 4. **Removing a psyop forgets what it delivered.** The posts it put
+//!    in the queue stay.
+//! 5. **A psyop that runs is neither replaced nor removed.**
+
+use chrono::{DateTime, Utc};
+use diverge_sdk::daemon::reference;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use sqlx::types::Json;
+use sqlx::{PgPool, Row as _};
+
+use crate::page::{self, Asked};
+use crate::read::said;
+use crate::state::State;
+use crate::store::failed;
+
+/// How many posts a source reads where it does not say.
+pub const POSTS: u64 = 100;
+/// How many posts a source reads at most.
+pub const MOST_POSTS: u64 = 500;
+/// How many sources a psyop has at most.
+pub const SOURCES: usize = 10;
+/// How many stages a psyop has at most.
+pub const STAGES: usize = 5;
+/// How many posts a `rate` stage asks of in one decision, where it
+/// does not say.
+pub const BATCH: u64 = 20;
+/// How many posts a `rank` stage puts in one pool, where it does not
+/// say.
+pub const POOL: u64 = 10;
+/// How many rounds a `rank` stage runs, where it does not say.
+pub const ROUNDS: u64 = 3;
+
+/// What a source reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceType {
+    /// X's recent search, the last seven days, for `query`.
+    Search,
+    /// The account's home timeline.
+    Timeline,
+    /// The posts that mention the account.
+    Mentions,
+}
+
+/// Which posts of a source are kept. Each member is optional, and a
+/// post passes where it passes every one given.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Filter {
+    /// The fewest likes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_likes: Option<u64>,
+    /// The most likes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_likes: Option<u64>,
+    /// The fewest reposts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_reposts: Option<u64>,
+    /// The most reposts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_reposts: Option<u64>,
+    /// The fewest replies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_replies: Option<u64>,
+    /// The most replies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_replies: Option<u64>,
+    /// The fewest views.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_views: Option<u64>,
+    /// The most views.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_views: Option<u64>,
+    /// The least age, in seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_age_seconds: Option<u64>,
+    /// The most age, in seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_age_seconds: Option<u64>,
+}
+
+/// Where a psyop's posts come from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Source {
+    /// What it reads: `search`, `timeline` or `mentions`.
+    pub r#type: SourceType,
+    /// What a `search` searches for, as X writes a query. Only a
+    /// search has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+    /// How many posts it reads at most: 1 to 500. Absent, 100.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_posts: Option<u64>,
+    /// Its place among the sources: posts of a lower number come
+    /// first, and a source with none comes last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<i64>,
+    /// Which of its posts are kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<Filter>,
+}
+
+/// How the posts of sources of one priority are ordered.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Sort {
+    /// The newest first.
+    #[default]
+    Newest,
+    /// The oldest first.
+    Oldest,
+    /// The most liked first.
+    Likes,
+    /// The most reposted first.
+    Reposts,
+    /// The most replied to first.
+    Replies,
+}
+
+/// What a stage is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StageType {
+    /// It asks nobody, and scores every post 1.
+    Bare,
+    /// It asks its agent, of each post, which of `levels` it is.
+    Rate,
+    /// It asks its agent, of each pool of posts, which one.
+    Rank,
+}
+
+/// How many of the best posts a stage keeps.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Top {
+    /// This many.
+    Fixed {
+        /// How many: 1 at least.
+        value: u64,
+    },
+    /// This share of them, rounded up.
+    Fraction {
+        /// The share: more than 0, and 1 at most.
+        value: f64,
+    },
+}
+
+/// One stage of a psyop: it scores the posts it is given, and keeps
+/// those that pass.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Stage {
+    /// What it is: `bare`, `rate` or `rank`.
+    pub r#type: StageType,
+    /// The agent it asks, as `{"name": …}` or `{"template": …, "index":
+    /// …}`: one of the template's `rankers`. `rate` and `rank` have
+    /// one, and `bare` has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<reference::Agent>,
+    /// What the agent is asked. `rate` and `rank` have one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<String>,
+    /// What a `rate` stage rates a post as, from the least to the
+    /// most: 2 at least.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub levels: Option<Vec<String>>,
+    /// How many posts a `rate` stage asks of in one decision: 1 to 50.
+    /// Absent, 20.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch: Option<u64>,
+    /// How many posts a `rank` stage puts in one pool: 2 to 50.
+    /// Absent, 10.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool: Option<u64>,
+    /// How many rounds a `rank` stage runs where it has more posts
+    /// than one pool holds: 1 to 10. Absent, 3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rounds: Option<u64>,
+    /// Whether the agent is told who wrote each post.
+    #[serde(default)]
+    pub author: bool,
+    /// Whether the agent is told each post's counts.
+    #[serde(default)]
+    pub metrics: bool,
+    /// Whether the agent is shown each post's pictures.
+    #[serde(default)]
+    pub images: bool,
+    /// The least score a post passes with: 0 to 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_threshold: Option<f64>,
+    /// How many of the best pass.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_top: Option<Top>,
+}
+
+/// A psyop: rule 1.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Psyop {
+    /// Where its posts come from: 1 to 10 sources.
+    pub sources: Vec<Source>,
+    /// How the posts of sources of one priority are ordered: `newest`,
+    /// `oldest`, `likes`, `reposts` or `replies`. Absent, `newest`.
+    #[serde(default)]
+    pub sort: Sort,
+    /// Its stages, in order: 5 at most. With none, every post it
+    /// gathers passes.
+    #[serde(default)]
+    pub stages: Vec<Stage>,
+    /// What the agent reads beside each post this puts in its queue:
+    /// 500 characters at most.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+/// A name, checked: 1 to 100 characters.
+pub fn named(name: &str) -> Result<&str, String> {
+    if name.trim().is_empty() || name.chars().count() > 100 {
+        return Err("`name` is 1 to 100 characters".to_string());
+    }
+    Ok(name)
+}
+
+/// Whether a psyop could run, save for who its agents are: rule 2.
+pub fn check(psyop: &Psyop) -> Result<(), String> {
+    if psyop.sources.is_empty() || psyop.sources.len() > SOURCES {
+        return Err(format!("a psyop has 1 to {SOURCES} `sources`, and this has {}", psyop.sources.len()));
+    }
+    for (index, source) in psyop.sources.iter().enumerate() {
+        let of = format!("`sources[{index}]`");
+        match (source.r#type, source.query.as_deref()) {
+            (SourceType::Search, Some(query)) if !query.trim().is_empty() => {}
+            (SourceType::Search, _) => return Err(format!("{of} is a `search`, and has no `query` to search for")),
+            (_, Some(_)) => return Err(format!("{of} has a `query`, and only a `search` has one")),
+            (_, None) => {}
+        }
+        if source.max_posts.is_some_and(|most| most == 0 || most > MOST_POSTS) {
+            return Err(format!("{of}: `max_posts` is 1 to {MOST_POSTS}"));
+        }
+    }
+    if psyop.stages.len() > STAGES {
+        return Err(format!("a psyop has {STAGES} `stages` at most, and this has {}", psyop.stages.len()));
+    }
+    for (index, stage) in psyop.stages.iter().enumerate() {
+        let of = format!("`stages[{index}]`");
+        let asks = stage.r#type != StageType::Bare;
+        if asks != stage.agent.is_some() {
+            return Err(if asks { format!("{of} asks an agent, and names none: give `agent`, one of `list_rankers`") } else { format!("{of} is `bare`, which asks nobody, and names an `agent`") });
+        }
+        if asks && stage.instructions.as_deref().is_none_or(|instructions| instructions.trim().is_empty()) {
+            return Err(format!("{of} asks an agent, and has no `instructions` for it"));
+        }
+        if stage.r#type == StageType::Rate && stage.levels.as_ref().is_none_or(|levels| levels.len() < 2 || levels.len() > 20 || levels.iter().any(|level| level.trim().is_empty())) {
+            return Err(format!("{of} is a `rate`, which needs 2 to 20 `levels`, none of them empty, from the least to the most"));
+        }
+        if stage.batch.is_some_and(|batch| batch == 0 || batch > 50) {
+            return Err(format!("{of}: `batch` is 1 to 50"));
+        }
+        if stage.pool.is_some_and(|pool| !(2..=50).contains(&pool)) {
+            return Err(format!("{of}: `pool` is 2 to 50"));
+        }
+        if stage.rounds.is_some_and(|rounds| rounds == 0 || rounds > 10) {
+            return Err(format!("{of}: `rounds` is 1 to 10"));
+        }
+        if stage.output_threshold.is_some_and(|threshold| !(0.0..=1.0).contains(&threshold)) {
+            return Err(format!("{of}: `output_threshold` is a score, from 0 to 1"));
+        }
+        match stage.output_top {
+            Some(Top::Fixed { value: 0 }) => return Err(format!("{of}: a `fixed` `output_top` keeps 1 post at least")),
+            Some(Top::Fraction { value }) if !(value > 0.0 && value <= 1.0) => return Err(format!("{of}: a `fraction` `output_top` is more than 0, and 1 at most")),
+            _ => {}
+        }
+    }
+    if psyop.message.as_ref().is_some_and(|message| message.chars().count() > 500) {
+        return Err("`message` is 500 characters at most".to_string());
+    }
+    Ok(())
+}
+
+/// A psyop, as it is kept.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Kept {
+    /// Its name.
+    pub name: String,
+    /// It, as it was set.
+    pub psyop: Psyop,
+    /// When it was set.
+    pub set_at: DateTime<Utc>,
+    /// When it last ran.
+    pub last_ran: Option<DateTime<Utc>>,
+    /// How that run ended.
+    pub last_outcome: Option<Value>,
+    /// What a failed stage was given.
+    pub pending: Option<Value>,
+}
+
+/// The psyop `name`, where there is one.
+pub async fn kept(instance: &PgPool, name: &str) -> Result<Option<Kept>, String> {
+    let row = sqlx::query("select name, psyop, set_at, last_ran, last_outcome, pending from psyops where name = $1").bind(name).fetch_optional(instance).await.map_err(failed)?;
+    row.map(|row| read(&row)).transpose()
+}
+
+/// A row, read as a psyop.
+fn read(row: &sqlx::postgres::PgRow) -> Result<Kept, String> {
+    let Json(psyop): Json<Psyop> = row.try_get("psyop").map_err(failed)?;
+    let value = |name: &str| row.try_get::<Option<Json<Value>>, _>(name).map(|value| value.map(|Json(value)| value)).map_err(failed);
+    Ok(Kept { name: row.try_get("name").map_err(failed)?, psyop, set_at: row.try_get("set_at").map_err(failed)?, last_ran: row.try_get("last_ran").map_err(failed)?, last_outcome: value("last_outcome")?, pending: value("pending")? })
+}
+
+/// What is said of a psyop's last run.
+fn ran(kept: &Kept, of: &mut Map<String, Value>) {
+    if let Some(last) = kept.last_ran {
+        of.insert("last_ran".to_string(), json!(said(last)));
+    }
+    if let Some(outcome) = &kept.last_outcome {
+        of.insert("last_outcome".to_string(), outcome.clone());
+    }
+}
+
+/// What is said of a psyop that runs now, where one does.
+fn running(state: &State, name: &str) -> bool {
+    state.running.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(name)
+}
+
+/// `set_psyop`: rules 2, 3 and 5.
+pub async fn set(state: &State, name: &str, psyop: Psyop, now: DateTime<Utc>) -> Result<Value, String> {
+    named(name)?;
+    check(&psyop)?;
+    // Rule 2: who its agents are.
+    let asked: Vec<&reference::Agent> = psyop.stages.iter().filter_map(|stage| stage.agent.as_ref()).collect();
+    if !asked.is_empty() {
+        let rankers = state.decisions.rankers(&state.client).await?;
+        if let Some(stranger) = asked.into_iter().find(|agent| !rankers.iter().any(|ranker| ranker.is(agent))) {
+            return Err(format!("a stage names the agent {}, which is not one of this tool's rankers: `list_rankers` answers who can be named", serde_json::to_string(stranger).unwrap_or_default()));
+        }
+    }
+    // Rule 5.
+    if running(state, name) {
+        return Err(format!("the psyop `{name}` runs now, and is not replaced while it does"));
+    }
+    let instance = state.store.instance(&state.client).await?;
+    // Rule 3.
+    let replaced: bool = sqlx::query("insert into psyops (name, psyop, set_at) values ($1, $2, $3) on conflict (name) do update set psyop = excluded.psyop, set_at = excluded.set_at, pending = null returning (xmax <> 0) as replaced")
+        .bind(name)
+        .bind(Json(&psyop))
+        .bind(now)
+        .fetch_one(instance)
+        .await
+        .map_err(failed)?
+        .try_get("replaced")
+        .map_err(failed)?;
+    Ok(json!({ "name": name, "replaced": replaced }))
+}
+
+/// `get_psyop`.
+pub async fn get(state: &State, name: &str) -> Result<Value, String> {
+    let instance = state.store.instance(&state.client).await?;
+    let Some(kept) = kept(instance, name).await? else { return Err(none(name)) };
+    let mut of = Map::new();
+    of.insert("name".to_string(), json!(kept.name));
+    of.insert("psyop".to_string(), json!(kept.psyop));
+    of.insert("set_at".to_string(), json!(said(kept.set_at)));
+    of.insert("running".to_string(), json!(running(state, name)));
+    ran(&kept, &mut of);
+    if kept.pending.is_some() {
+        of.insert("resumes".to_string(), json!(true));
+    }
+    Ok(Value::Object(of))
+}
+
+/// `list_psyops`: every psyop, by name.
+pub async fn list(state: &State, asked: Asked<'_>) -> Result<Value, String> {
+    let instance = state.store.instance(&state.client).await?;
+    let rows = sqlx::query(r#"select name, psyop, set_at, last_ran, last_outcome, pending from psyops order by name collate "C""#).fetch_all(instance).await.map_err(failed)?;
+    let all = rows.iter().map(read).collect::<Result<Vec<Kept>, String>>()?;
+    let (page, more_before, more_after) = page::cut(all, asked, |sorted, cursor| Ok((sorted.partition_point(|kept| kept.name.as_str() < cursor), sorted.partition_point(|kept| kept.name.as_str() <= cursor))))?;
+    let items = page
+        .iter()
+        .map(|kept| {
+            let mut of = Map::new();
+            of.insert("name".to_string(), json!(kept.name));
+            of.insert("sources".to_string(), json!(kept.psyop.sources.len()));
+            of.insert("stages".to_string(), json!(kept.psyop.stages.len()));
+            of.insert("running".to_string(), json!(running(state, &kept.name)));
+            ran(kept, &mut of);
+            Value::Object(of)
+        })
+        .collect();
+    Ok(page::answered("psyops", items, more_before, more_after))
+}
+
+/// `remove_psyop`: rules 4 and 5.
+pub async fn remove(state: &State, name: &str) -> Result<Value, String> {
+    if running(state, name) {
+        return Err(format!("the psyop `{name}` runs now, and is not removed while it does"));
+    }
+    let instance = state.store.instance(&state.client).await?;
+    let mut all = instance.begin().await.map_err(failed)?;
+    sqlx::query("delete from delivered where psyop = $1").bind(name).execute(&mut *all).await.map_err(failed)?;
+    let removed = sqlx::query("delete from psyops where name = $1").bind(name).execute(&mut *all).await.map_err(failed)?.rows_affected() == 1;
+    all.commit().await.map_err(failed)?;
+    if !removed {
+        return Err(none(name));
+    }
+    Ok(json!({ "name": name, "removed": true }))
+}
+
+/// `list_rankers`: the agents a stage may name, as the daemon has
+/// them now.
+pub async fn rankers(state: &State, asked: Asked<'_>) -> Result<Value, String> {
+    let mut all = state.decisions.rankers(&state.client).await?;
+    all.sort_by(|a, b| (a.template.as_str(), a.index).cmp(&(b.template.as_str(), b.index)));
+    // A ranker is named, as a place in the list, by its template and its index.
+    let place = |cursor: &str| -> Result<(String, u64), String> {
+        let no = || format!("`{cursor}` names no ranker: one is `template:index`");
+        let (template, index) = cursor.rsplit_once(':').ok_or_else(no)?;
+        Ok((template.to_string(), index.parse().map_err(|_| no())?))
+    };
+    let (page, more_before, more_after) = page::cut(all, asked, |sorted, cursor| {
+        let (template, index) = place(cursor)?;
+        let at = (template.as_str(), index);
+        Ok((sorted.partition_point(|ranker| (ranker.template.as_str(), ranker.index) < at), sorted.partition_point(|ranker| (ranker.template.as_str(), ranker.index) <= at)))
+    })?;
+    Ok(page::answered("rankers", page.iter().map(|ranker| json!(ranker)).collect(), more_before, more_after))
+}
+
+/// What is said of a name that is no psyop's.
+pub fn none(name: &str) -> String {
+    format!("there is no psyop named `{name}`: `list_psyops` answers those there are")
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use crate::decisions::Ranker;
+    use crate::state::{at, block_on, faked};
+
+    /// A psyop, from JSON.
+    pub fn psyop(value: Value) -> Psyop {
+        serde_json::from_value(value).expect("a psyop")
+    }
+
+    /// The agent `judge`, which the tests' stages name.
+    pub fn judge() -> Ranker {
+        Ranker { name: Some("judge".to_string()), template: "aa11".to_string(), index: 0, tags: vec!["ranker".to_string()] }
+    }
+
+    #[test]
+    fn a_psyop_is_read_as_the_report_writes_one() {
+        let read = psyop(json!({
+            "sources": [
+                { "type": "search", "query": "from:vitalikbuterin -is:retweet", "max_posts": 100, "priority": 10 },
+                { "type": "mentions", "max_posts": 50, "filter": { "min_likes": 2 } }
+            ],
+            "sort": "newest",
+            "stages": [
+                { "type": "rate", "agent": { "name": "judge" }, "instructions": "How much does this post invite a thoughtful reply?", "levels": ["Not at all", "A little", "Clearly", "Strongly"], "output_threshold": 0.5 },
+                { "type": "rank", "agent": { "name": "judge" }, "instructions": "Which is most worth replying to?", "pool": 10, "rounds": 3, "output_top": { "type": "fixed", "value": 5 } }
+            ],
+            "message": "Worth a reply."
+        }));
+        assert_eq!(check(&read), Ok(()));
+        assert_eq!((read.sources[1].filter.as_ref().and_then(|filter| filter.min_likes), read.stages[1].output_top, read.stages[0].author), (Some(2), Some(Top::Fixed { value: 5 }), false));
+        // The least there is to one: a source, and nothing else.
+        let least = psyop(json!({ "sources": [{ "type": "timeline" }] }));
+        assert_eq!((check(&least), least.sort, least.stages.len()), (Ok(()), Sort::Newest, 0));
+        // A member that is not one is refused, and so is a stage of no kind.
+        assert!(serde_json::from_value::<Psyop>(json!({ "sources": [{ "type": "timeline" }], "trigger": { "type": "interval" } })).is_err());
+        assert!(serde_json::from_value::<Psyop>(json!({ "sources": [{ "type": "for_you" }] })).is_err());
+    }
+
+    #[test]
+    fn a_psyop_that_could_not_run_is_refused() {
+        let rate = json!({ "type": "rate", "agent": { "name": "judge" }, "instructions": "How good?", "levels": ["bad", "good"] });
+        let with = |change: Value| {
+            let mut stage = rate.clone();
+            for (name, value) in change.as_object().expect("an object") {
+                if value.is_null() {
+                    stage.as_object_mut().expect("an object").remove(name);
+                } else {
+                    stage[name] = value.clone();
+                }
+            }
+            json!({ "sources": [{ "type": "timeline" }], "stages": [stage] })
+        };
+        for (what, why) in [
+            (json!({ "sources": [] }), "1 to 10 `sources`"),
+            (json!({ "sources": [{ "type": "search" }] }), "has no `query`"),
+            (json!({ "sources": [{ "type": "search", "query": " " }] }), "has no `query`"),
+            (json!({ "sources": [{ "type": "mentions", "query": "x" }] }), "only a `search` has one"),
+            (json!({ "sources": [{ "type": "timeline", "max_posts": 501 }] }), "`max_posts` is 1 to 500"),
+            (json!({ "sources": [{ "type": "timeline" }], "message": "m".repeat(501) }), "500 characters at most"),
+            (with(json!({ "agent": null })), "names none"),
+            (with(json!({ "instructions": " " })), "has no `instructions`"),
+            (with(json!({ "levels": ["only one"] })), "2 to 20 `levels`"),
+            (with(json!({ "batch": 0 })), "`batch` is 1 to 50"),
+            (with(json!({ "type": "rank", "levels": null, "pool": 1 })), "`pool` is 2 to 50"),
+            (with(json!({ "type": "rank", "levels": null, "rounds": 11 })), "`rounds` is 1 to 10"),
+            (with(json!({ "output_threshold": 1.5 })), "from 0 to 1"),
+            (with(json!({ "output_top": { "type": "fixed", "value": 0 } })), "1 post at least"),
+            (with(json!({ "output_top": { "type": "fraction", "value": 0.0 } })), "more than 0"),
+            (with(json!({ "type": "bare", "levels": null, "instructions": null })), "names an `agent`"),
+        ] {
+            assert!(check(&psyop(what.clone())).expect_err("refused").contains(why), "{what}");
+        }
+        assert!(named("").is_err() && named(&"n".repeat(101)).is_err() && named("eth replies").is_ok());
+    }
+
+    #[test]
+    fn a_psyop_is_set_replaced_listed_and_removed() {
+        block_on(async {
+            let Some((state, _x)) = faked("psyops").await else { return };
+            let bare = json!({ "sources": [{ "type": "timeline" }], "message": "Look." });
+            assert_eq!(set(&state, "b", psyop(bare.clone()), at(0)).await, Ok(json!({ "name": "b", "replaced": false })));
+            // Rule 2: a stage's agent is one of the rankers.
+            let ranked = json!({ "sources": [{ "type": "timeline" }], "stages": [{ "type": "rank", "agent": { "name": "judge" }, "instructions": "Which?" }] });
+            assert!(set(&state, "a", psyop(ranked.clone()), at(1)).await.expect_err("no ranker").contains("is not one of this tool's rankers"));
+            state.decisions_fake().rankers.lock().expect("the fake").push(judge());
+            assert_eq!(set(&state, "a", psyop(ranked), at(1)).await, Ok(json!({ "name": "a", "replaced": false })));
+            let by_index = json!({ "sources": [{ "type": "timeline" }], "stages": [{ "type": "rank", "agent": { "template": "aa11", "index": 0 }, "instructions": "Which?" }] });
+            assert_eq!(set(&state, "a", psyop(by_index), at(2)).await, Ok(json!({ "name": "a", "replaced": true })));
+            assert!(set(&state, "", psyop(bare.clone()), at(2)).await.is_err());
+            let got = get(&state, "b").await.expect("a psyop");
+            assert_eq!(got, json!({ "name": "b", "psyop": { "sources": [{ "type": "timeline" }], "sort": "newest", "stages": [], "message": "Look." }, "set_at": "2027-01-15T08:00:00Z", "running": false }));
+            let listed = list(&state, Asked::default()).await.expect("listed");
+            assert_eq!(listed, json!({ "psyops": [{ "name": "a", "sources": 1, "stages": 1, "running": false }, { "name": "b", "sources": 1, "stages": 0, "running": false }], "more_before": false, "more_after": false }));
+            assert_eq!(list(&state, Asked { after: Some("a"), before: None, count: Some(1) }).await.expect("listed")["psyops"][0]["name"], json!("b"));
+            // Rule 5.
+            state.running.lock().expect("running").insert("b".to_string());
+            assert!(set(&state, "b", psyop(bare), at(3)).await.expect_err("runs").contains("runs now"));
+            assert!(remove(&state, "b").await.expect_err("runs").contains("runs now"));
+            assert_eq!(get(&state, "b").await.expect("a psyop")["running"], json!(true));
+            state.running.lock().expect("running").clear();
+            // Rule 4.
+            let instance = state.store.instance(&state.client).await.expect("the database");
+            sqlx::query("insert into delivered (psyop, post_id) values ('b', '1'), ('a', '1')").execute(instance).await.expect("delivered");
+            assert_eq!(remove(&state, "b").await, Ok(json!({ "name": "b", "removed": true })));
+            let left: i64 = sqlx::query("select count(*) as left_over from delivered").fetch_one(instance).await.expect("counted").try_get("left_over").expect("a number");
+            assert_eq!(left, 1);
+            assert!(remove(&state, "b").await.expect_err("gone").contains("there is no psyop named `b`"));
+            assert!(get(&state, "b").await.is_err());
+        });
+    }
+}

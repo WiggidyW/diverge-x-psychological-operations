@@ -3442,6 +3442,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "diverge-sdk",
+ "futures-util",
  "reqwest",
  "rmcp",
  "schemars",

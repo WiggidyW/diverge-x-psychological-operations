@@ -50,7 +50,7 @@ pub enum Posts<'a> {
 
 impl Posts<'_> {
     /// The fewest X takes as a page of this list.
-    fn least(self) -> u64 {
+    pub fn least(self) -> u64 {
         match self {
             Posts::Search(_) | Posts::Replies(_) => 10,
             Posts::Mentions => 5,
