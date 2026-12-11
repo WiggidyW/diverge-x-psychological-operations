@@ -688,8 +688,8 @@ more table, for as long as a gather takes.
 | tool | what it does |
 |---|---|
 | `get_status` | whether X is set up, what was spent, what is left, what calls that run now hold of it, how many posts are queued, how many posts are saved from For You |
-| `read_queue` | the posts in the queue |
-| `mark_handled` | removes posts from the queue |
+| `list_delivery_queue` | the posts in the queue |
+| `mark_delivery_handled` | removes posts from the queue |
 | `list_write_queue` | the replies and quotes X would not take, which wait for a person to post |
 | `remove_from_write_queue` | withdraws one of them |
 | `set_psyop` | makes a psyop, or replaces one |
@@ -699,7 +699,7 @@ more table, for as long as a gather takes.
 | `run_psyop_gather` | begins a run of a psyop: gathers its posts, and keeps them for its stages |
 | `run_psyop_stage` | runs the next stage of a psyop's run; the last delivers to the queue |
 | `run_psyop_cancel` | scraps a psyop's run |
-| `list_rankers` | the agents a stage may ask |
+| `list_structured_decision_agents` | the agents a stage may ask |
 
 None of these calls X, save `run_psyop_gather`, whose gathering is paid for
 as any read is.
@@ -853,7 +853,7 @@ passes.
 | `rate` | of each post, which of `levels` it is | 0 at the first level, 1 at the last |
 | `rank` | of each pool of posts, which one | how it was chosen among its pools |
 
-- **`agent`** is one `list_rankers` answers, as `{"name": …}` or
+- **`agent`** is one `list_structured_decision_agents` answers, as `{"name": …}` or
   `{"template": …, "index": …}`. A stage that names another is refused
   when the psyop is set.
 - **A stage asks with a structured decision**: the daemon's own,
@@ -1052,7 +1052,7 @@ frontend.
 - **What passes the last stage is put in the queue**: each post with
   its `score`, the `psyop`, and the psyop's `message`.
 - **A post is in the queue once**, in the place it first came.
-- **`read_queue` removes nothing.** `mark_handled` removes what the
+- **`list_delivery_queue` removes nothing.** `mark_delivery_handled` removes what the
   agent names, all of it or none.
 
 ## What it keeps
@@ -1080,7 +1080,7 @@ for each of `requests`:
 ```
 
 `message` is how a stage puts a structured decision to its agent.
-`list` is how `list_rankers` answers, and how a stage's agent is
+`list` is how `list_structured_decision_agents` answers, and how a stage's agent is
 checked. `request` is how a person is asked to set the tool up. The
 tool sends its own agent no message.
 

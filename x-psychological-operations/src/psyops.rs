@@ -272,7 +272,7 @@ pub fn check(psyop: &Psyop) -> Result<(), String> {
         let of = format!("`stages[{index}]`");
         let asks = stage.r#type != StageType::Bare;
         if asks != stage.agent.is_some() {
-            return Err(if asks { format!("{of} asks an agent, and names none: give `agent`, one of `list_rankers`") } else { format!("{of} is `bare`, which asks nobody, and names an `agent`") });
+            return Err(if asks { format!("{of} asks an agent, and names none: give `agent`, one of `list_structured_decision_agents`") } else { format!("{of} is `bare`, which asks nobody, and names an `agent`") });
         }
         if asks && stage.instructions.as_deref().is_none_or(|instructions| instructions.trim().is_empty()) {
             return Err(format!("{of} asks an agent, and has no `instructions` for it"));
@@ -383,7 +383,7 @@ pub async fn set(state: &State, name: &str, psyop: Psyop, now: DateTime<Utc>) ->
     if !asked.is_empty() {
         let rankers = state.decisions.rankers(&state.client).await?;
         if let Some(stranger) = asked.into_iter().find(|agent| !rankers.iter().any(|ranker| ranker.is(agent))) {
-            return Err(format!("a stage names the agent {}, which is not one of this tool's rankers: `list_rankers` answers who can be named", serde_json::to_string(stranger).unwrap_or_default()));
+            return Err(format!("a stage names the agent {}, which is not one of this tool's rankers: `list_structured_decision_agents` answers who can be named", serde_json::to_string(stranger).unwrap_or_default()));
         }
     }
     // Rule 5.
@@ -464,7 +464,7 @@ pub async fn remove(state: &State, name: &str) -> Result<Value, String> {
     Ok(json!({ "name": name, "removed": true }))
 }
 
-/// `list_rankers`: the agents a stage may name, as the daemon has
+/// `list_structured_decision_agents`: the agents a stage may name, as the daemon has
 /// them now.
 pub async fn rankers(state: &State, asked: Asked<'_>) -> Result<Value, String> {
     let mut all = state.decisions.rankers(&state.client).await?;

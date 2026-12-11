@@ -309,7 +309,7 @@ each answered with numbers and never with words.
 
 - **It is one the template's `rankers` reaches**, named in the stage by
   its name or by its template and index. Another is refused when the
-  psyop is set, and `list_rankers` answers who can be named.
+  psyop is set, and `list_structured_decision_agents` answers who can be named.
 - **Its image must answer structured decisions.** Of the agents there
   are today, Objective-Superintelligence does, by putting the decision
   to voter agents and weighing their votes, and Python-Agent does, by a
@@ -340,8 +340,8 @@ each answered with numbers and never with words.
 - **What passes the last stage is put in the agent's queue**: each
   post, its score, the psyop, and the psyop's `message`.
 - **A post is in the queue once.** One that is there keeps its place.
-- **The agent reads it with `read_queue`**, acts, and removes what it
-  has dealt with, with `mark_handled`.
+- **The agent reads it with `list_delivery_queue`**, acts, and removes what it
+  has dealt with, with `mark_delivery_handled`.
 - **Nothing leaves the queue by itself.**
 
 ## 8. Acting on X

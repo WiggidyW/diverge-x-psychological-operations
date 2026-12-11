@@ -32,7 +32,7 @@ pub async fn put(instance: &PgPool, post_id: &str, score: f64, psyop: &str, mess
     Ok(done.rows_affected() == 1)
 }
 
-/// `read_queue`: the posts in the queue, in the order they came. Rule
+/// `list_delivery_queue`: the posts in the queue, in the order they came. Rule
 /// 2.
 pub async fn read(state: &State, asked: Asked<'_>) -> Result<Value, String> {
     let instance = state.store.instance(&state.client).await?;
@@ -55,7 +55,7 @@ pub async fn read(state: &State, asked: Asked<'_>) -> Result<Value, String> {
     Ok(page::answered("posts", page.into_iter().map(|(_, item)| item).collect(), more_before, more_after))
 }
 
-/// `mark_handled`: rule 3.
+/// `mark_delivery_handled`: rule 3.
 pub async fn handled(state: &State, post_ids: &[String]) -> Result<Value, String> {
     if post_ids.is_empty() {
         return Err("`post_ids` names no post".to_string());
@@ -66,7 +66,7 @@ pub async fn handled(state: &State, post_ids: &[String]) -> Result<Value, String
     let removed: Vec<String> = removed.iter().map(|row| row.try_get("post_id").map_err(failed)).collect::<Result<_, _>>()?;
     if let Some(stranger) = post_ids.iter().find(|post_id| !removed.contains(post_id)) {
         // Nothing is committed, so nothing was removed.
-        return Err(format!("the post {stranger} is not in the queue, and nothing was removed: `read_queue` answers what is"));
+        return Err(format!("the post {stranger} is not in the queue, and nothing was removed: `list_delivery_queue` answers what is"));
     }
     all.commit().await.map_err(failed)?;
     Ok(json!({ "removed": removed.len(), "queued": count(instance).await? }))
