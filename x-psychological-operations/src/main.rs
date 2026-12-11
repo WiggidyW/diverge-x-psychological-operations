@@ -40,6 +40,7 @@ mod rank;
 mod read;
 mod register;
 mod run;
+mod scroll;
 mod state;
 mod store;
 mod write;

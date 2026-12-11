@@ -10,11 +10,12 @@
 //!    its kind needs, or a stage whose agent is not one the template's
 //!    `rankers` reach.
 //! 3. **Setting a psyop of a name there is replaces it.** What it
-//!    delivered is still remembered, and what a failed stage was given
-//!    is forgotten, since its stages may not be the same.
+//!    delivered is still remembered, and a run of it that is begun is
+//!    scrapped, since its stages may not be the same.
 //! 4. **Removing a psyop forgets what it delivered.** The posts it put
 //!    in the queue stay.
-//! 5. **A psyop that runs is neither replaced nor removed.**
+//! 5. **A psyop is neither replaced nor removed while a step of it
+//!    runs.**
 
 use chrono::{DateTime, Utc};
 use diverge_sdk::daemon::reference;
@@ -367,7 +368,7 @@ fn ran(kept: &Kept, of: &mut Map<String, Value>) {
 
 /// What is said of a psyop that runs now, where one does.
 fn running(state: &State, name: &str) -> bool {
-    state.running.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(name)
+    state.running.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains_key(name)
 }
 
 /// `set_psyop`: rules 2, 3 and 5.
@@ -384,9 +385,10 @@ pub async fn set(state: &State, name: &str, psyop: Psyop, now: DateTime<Utc>) ->
     }
     // Rule 5.
     if running(state, name) {
-        return Err(format!("the psyop `{name}` runs now, and is not replaced while it does"));
+        return Err(format!("a step of the psyop `{name}` runs now, and it is not replaced while one does"));
     }
     let instance = state.store.instance(&state.client).await?;
+    let scrapped = kept(instance, name).await?.is_some_and(|kept| kept.pending.is_some());
     // Rule 3.
     let replaced: bool = sqlx::query("insert into psyops (name, psyop, set_at) values ($1, $2, $3) on conflict (name) do update set psyop = excluded.psyop, set_at = excluded.set_at, pending = null returning (xmax <> 0) as replaced")
         .bind(name)
@@ -397,7 +399,11 @@ pub async fn set(state: &State, name: &str, psyop: Psyop, now: DateTime<Utc>) ->
         .map_err(failed)?
         .try_get("replaced")
         .map_err(failed)?;
-    Ok(json!({ "name": name, "replaced": replaced, "max_cost": usd(max_cost(&psyop)) }))
+    let mut set = json!({ "name": name, "replaced": replaced, "max_cost": usd(max_cost(&psyop)) });
+    if scrapped {
+        set["scrapped"] = json!(true);
+    }
+    Ok(set)
 }
 
 /// `get_psyop`.
@@ -411,8 +417,8 @@ pub async fn get(state: &State, name: &str) -> Result<Value, String> {
     of.insert("set_at".to_string(), json!(said(kept.set_at)));
     of.insert("running".to_string(), json!(running(state, name)));
     ran(&kept, &mut of);
-    if kept.pending.is_some() {
-        of.insert("resumes".to_string(), json!(true));
+    if let Some(progress) = crate::run::stated(&kept) {
+        of.insert("progress".to_string(), progress);
     }
     Ok(Value::Object(of))
 }
@@ -442,7 +448,7 @@ pub async fn list(state: &State, asked: Asked<'_>) -> Result<Value, String> {
 /// `remove_psyop`: rules 4 and 5.
 pub async fn remove(state: &State, name: &str) -> Result<Value, String> {
     if running(state, name) {
-        return Err(format!("the psyop `{name}` runs now, and is not removed while it does"));
+        return Err(format!("a step of the psyop `{name}` runs now, and it is not removed while one does"));
     }
     let instance = state.store.instance(&state.client).await?;
     let mut all = instance.begin().await.map_err(failed)?;
@@ -580,7 +586,7 @@ pub mod tests {
             assert_eq!(listed, json!({ "psyops": [{ "name": "a", "sources": 1, "stages": 1, "max_cost": 1.5, "running": false }, { "name": "b", "sources": 1, "stages": 0, "max_cost": 1.5, "running": false }], "more_before": false, "more_after": false }));
             assert_eq!(list(&state, Asked { after: Some("a"), before: None, count: Some(1) }).await.expect("listed")["psyops"][0]["name"], json!("b"));
             // Rule 5.
-            state.running.lock().expect("running").insert("b".to_string());
+            state.running.lock().expect("running").insert("b".to_string(), std::sync::Arc::default());
             assert!(set(&state, "b", psyop(bare), at(3)).await.expect_err("runs").contains("runs now"));
             assert!(remove(&state, "b").await.expect_err("runs").contains("runs now"));
             assert_eq!(get(&state, "b").await.expect("a psyop")["running"], json!(true));

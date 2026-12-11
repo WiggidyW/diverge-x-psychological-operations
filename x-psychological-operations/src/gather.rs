@@ -165,7 +165,7 @@ async fn for_you(state: &State, ready: &Ready, source: &Source, cost: &mut Mills
         // What is no post's id is taken, and asked of nobody.
         let ids: Vec<&str> = taken.iter().map(String::as_str).filter(|id| read::post_id(id).is_ok()).collect();
         if !ids.is_empty() {
-            let (posts, got) = match patient(|| read::batch(state, ready, "run_psyop", &ids, cache::USUAL, now)).await {
+            let (posts, got) = match patient(|| read::batch(state, ready, "run_psyop_gather", &ids, cache::USUAL, now)).await {
                 Ok(batch) => batch,
                 Err(Failure::Quota(why)) => {
                     *stopped = Some(why);
@@ -196,7 +196,7 @@ async fn source(state: &State, ready: &Ready, source: &Source, cost: &mut Mills,
     while read < most {
         // No fewer than X gives a page of, and no more than a page holds.
         let count = u64::try_from(most - read).unwrap_or(read::MOST).clamp(list.least(), read::MOST);
-        let page = patient(|| read::page(state, ready, "run_psyop", list, Paging { count, after: after.as_deref(), age: cache::USUAL }, now)).await;
+        let page = patient(|| read::page(state, ready, "run_psyop_gather", list, Paging { count, after: after.as_deref(), age: cache::USUAL }, now)).await;
         let (posts, next, got) = match page {
             Ok(page) => page,
             // Rule 2.

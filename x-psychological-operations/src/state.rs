@@ -1,6 +1,6 @@
 //! What every door of the program shares.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use tokio::sync::{Notify, watch};
@@ -44,8 +44,9 @@ pub struct State {
     pub x: X,
     /// The daemon: the agents that rank, and decisions put to them.
     pub decisions: Decisions,
-    /// The psyops that run now, by name.
-    pub running: Mutex<HashSet<String>>,
+    /// The psyops a step of which runs now, by name, each with what
+    /// stops it.
+    pub running: Mutex<HashMap<String, Arc<crate::run::Stop>>>,
     /// The daemon: requests made of people.
     pub asks: Asks,
     /// What the tool is doing about what it lacks: see the

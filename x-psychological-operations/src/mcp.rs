@@ -218,7 +218,30 @@ pub struct SetPsyop {
     pub psyop: Psyop,
 }
 
-/// What `get_psyop`, `remove_psyop` and `run_psyop` take.
+/// What `run_psyop_gather` takes.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Gather {
+    /// The psyop's name.
+    pub name: String,
+    /// How long, in seconds, to wait for a person to scroll and save,
+    /// where the psyop has a `for_you` source: 1 to 86400. Absent,
+    /// 3600.
+    #[serde(default)]
+    pub timeout_seconds: Option<u64>,
+}
+
+/// What `run_psyop_stage` takes.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Stage {
+    /// The psyop's name.
+    pub name: String,
+    /// The stage to run, the first being 1: the next one of the run.
+    pub stage: u64,
+}
+
+/// What `get_psyop`, `remove_psyop` and `run_psyop_cancel` take.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Named {
@@ -282,17 +305,24 @@ pub fn all() -> Vec<Tool> {
              `sort`, how posts of one priority are ordered: `newest`, `oldest`, `likes`, `reposts`, `replies`; `stages`, 5 at most, in order; and `message`, what this agent reads beside each post queued. \
              A stage is `{\"type\": \"bare\"}`, which asks nobody; `{\"type\": \"rate\", \"agent\": …, \"instructions\": …, \"levels\": […]}`, which asks an agent which of `levels`, from least to most, each post is, and scores it 0 at the first and 1 at the last; or `{\"type\": \"rank\", \"agent\": …, \"instructions\": …}`, which asks an agent which of a `pool` of posts, 10 where absent, over `rounds`, 3 where absent, and scores each by how it was chosen. \
              `agent` is one `list_rankers` answers, as `{\"name\": …}`. `author`, `metrics` and `images` have the agent shown who wrote a post, its counts and its pictures. `output_threshold` keeps posts at or above a score, and `output_top`, `{\"type\": \"fixed\", \"value\": 5}` or `{\"type\": \"fraction\", \"value\": 0.2}`, the best few. \
-             Refused, with why, where it could not run. It runs only when `run_psyop` runs it. Answers the `name`, `replaced`, and `max_cost`, the most one run of it can cost at X, in US dollars: each source's `max_posts`, and X's smallest page past it, at 0.015 a post with its author. A run costs less by what X charged for already that day and what the cache answers. Setting it costs nothing.",
+             Refused, with why, where it could not run. It runs only when `run_psyop_gather` begins a run of it. Setting one that has a run begun scraps the run, and `scrapped` says so. Answers the `name`, `replaced`, and `max_cost`, the most one run of it can cost at X, in US dollars: each source's `max_posts`, and X's smallest page past it, at 0.015 a post with its author. A run costs less by what X charged for already that day and what the cache answers. Setting it costs nothing.",
         ),
-        tool::<Named>("get_psyop", "A psyop, by its `name`: the `psyop` as it was set, `max_cost`, the most one run of it can cost at X, when it was `set_at`, whether it is `running`, when it `last_ran`, and its `last_outcome`: how many posts were `gathered`, how many `passed` each stage, how many were `queued` and what it `cost`, or the `stage` it failed at and `why`. `resumes` says a failed stage's posts are kept, and the next run begins there. It costs nothing."),
+        tool::<Named>("get_psyop", "A psyop, by its `name`: the `psyop` as it was set, `max_cost`, the most one run of it can cost at X, when it was `set_at`, whether a step of it is `running`, `progress` where a run is begun, with the `next` stage and how many `posts` wait for it, when it `last_ran`, and its `last_outcome`: how many posts were `gathered`, how many `passed` each stage, how many were `queued` and what it `cost`, or the `stage` it failed at and `why`. `resumes` says a failed stage's posts are kept, and the next run begins there. It costs nothing."),
         tool::<Listing>("list_psyops", &format!("This agent's psyops, by name, as `psyops`: each with its `name`, how many `sources` and `stages` it has, its `max_cost` for one run, whether it is `running`, when it `last_ran` and its `last_outcome`. `after` and `before` are a name. {LISTS} It costs nothing.")),
         tool::<Named>("remove_psyop", "Remove a psyop, by its `name`, and what it remembers of what it delivered. The posts it put in the queue stay. Refused while it runs. It costs nothing."),
-        tool::<Named>(
-            "run_psyop",
-            "Run a psyop now, by its `name`, and answer when the run has ended. It takes as long as the run takes: gathering reads X, and a stage that asks an agent waits for that agent, however long it takes. \
-             Answers `ended`, `delivered`; how many posts were `gathered`; how many `passed` each stage; how many were `queued`, and how many are `in_queue`; and `cost`, what gathering cost, in US dollars, which counts against this agent's quota as any read does. `gathering_stopped` says the quota ended the gathering early, and the run went on with what it had. \
-             A run that fails is an error that says at which stage and why; what that stage was given is kept, and the next run begins there, gathering nothing again. One run of a psyop at a time. No post is delivered twice by one psyop. To run one later, or without waiting, have Background call this.",
+        tool::<Gather>(
+            "run_psyop_gather",
+            "Begin a run of a psyop, by its `name`: gather its posts from X, and keep them for its stages. Answers when the gathering has ended: how many posts were `gathered`, what it `cost` in US dollars, which counts against this agent's quota as any read does, and `next`, the stage to run with `run_psyop_stage`. `gathering_stopped` says the quota ended the gathering early. \
+             A psyop with no stage has its gather deliver: the posts are queued, and the answer says how many. Refused where a run of the psyop is begun already: run its next stage, or `run_psyop_cancel` it. \
+             Where the psyop has a `for_you` source, a person is asked to scroll X's For You feed in this tool's frontend and save posts, and the call waits for them: for `timeout_seconds`, 3600 where absent and 86400 at most. Where the time runs out first, the call is an error, nothing is kept, and nothing was paid. `timeout_seconds` is nothing to a psyop with no such source.",
         ),
+        tool::<Stage>(
+            "run_psyop_stage",
+            "Run the next stage of a psyop's run, by the psyop's `name` and the `stage`'s number, the first being 1. Stages are run in order, each once, after `run_psyop_gather`: any other is refused, with which step is next. A stage that asks an agent waits for that agent, however long it takes. \
+             Answers the `stage`, `of` how many, how many posts it was `given` and how many `passed`, and `next`, the stage after. The last stage delivers: what passed is put in this agent's queue, the answer states `ended`, how many were `queued` and how many are `in_queue`, and nothing of the run is kept. \
+             A stage that fails is an error that says why, and changes nothing: it is still the next step, and may be run again. No post is delivered twice by one psyop.",
+        ),
+        tool::<Named>("run_psyop_cancel", "Scrap a psyop's run, by the psyop's `name`: what it gathered, what a person saved for it from For You, and a step of it in progress, which is stopped. Nothing is queued. Answers `cancelled`, whether there was anything to scrap, and `was`, what it was. A new run then begins with `run_psyop_gather`. What gathering cost is not given back."),
         tool::<Listing>("list_rankers", &format!("The agents a psyop's stage may name as its `agent`, as `rankers`: each with its `name`, its `template`, its `index` and its `tags`. They are the agents this tool's template lets it ask. Whether one of them answers structured decisions, which ranking needs, is not known until it is asked. `after` and `before` are a `template:index`. {LISTS} It costs nothing.")),
         tool::<Nothing>(
             "get_status",
@@ -384,7 +414,15 @@ async fn answer(state: &Shared, name: &str, arguments: JsonObject) -> Result<Ans
         }
         "get_psyop" => psyops::get(state, &parameters::<Named>(arguments)?.name).await.map(Answered::Value),
         "remove_psyop" => psyops::remove(state, &parameters::<Named>(arguments)?.name).await.map(Answered::Value),
-        "run_psyop" => run::run(state, &parameters::<Named>(arguments)?.name, now).await.map(Answered::Value),
+        "run_psyop_gather" => {
+            let Gather { name, timeout_seconds } = parameters(arguments)?;
+            run::gather(state, &name, run::wait(timeout_seconds)?, now).await.map(Answered::Value)
+        }
+        "run_psyop_stage" => {
+            let Stage { name, stage } = parameters(arguments)?;
+            run::stage(state, &name, stage, now).await.map(Answered::Value)
+        }
+        "run_psyop_cancel" => run::cancel(state, &parameters::<Named>(arguments)?.name, now).await.map(Answered::Value),
         "get_status" => {
             let Nothing {} = parameters(arguments)?;
             value(read::get_status(state, now).await)
@@ -447,7 +485,7 @@ mod tests {
     fn every_tool_is_named_once_and_no_description_breaks_a_line() {
         let all = all();
         let mut names: Vec<&str> = all.iter().map(|tool| tool.name.as_ref()).collect();
-        assert_eq!(names.len(), 28);
+        assert_eq!(names.len(), 30);
         names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), all.len());

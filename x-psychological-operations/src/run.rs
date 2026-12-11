@@ -1,30 +1,42 @@
-//! A run of a psyop: it gathers, puts what it gathered through its
-//! stages, and queues what passes the last.
+//! A run of a psyop, in steps: it gathers, each of its stages is run
+//! in turn, and what passes the last is put in the queue.
 //!
 //! The rules:
 //!
-//! 1. **A psyop runs when its agent runs it, and the call is the
-//!    run.** It answers when the run has ended, and a call that is let
-//!    go ends its run.
-//! 2. **One run of a psyop at a time.** A second is refused.
-//! 3. **What a stage is given is kept before the stage is run.** A run
-//!    that fails at a stage, or is let go, leaves it there, and the
-//!    next run begins at that stage with it, so nothing is gathered,
-//!    or paid for, twice.
-//! 4. **What passes the last stage is put in the queue**, each post
-//!    with its score and the psyop's message, and is kept as delivered
-//!    by the psyop, which never delivers it again.
-//! 5. **How a run ended is kept**, and answered: how many posts were
-//!    gathered, how many passed each stage, how many were queued, and
-//!    what gathering cost; or the stage it failed at, and why.
+//! 1. **A run is its agent's to step through.** `run_psyop_gather`
+//!    begins one, `run_psyop_stage` runs its next stage, and
+//!    `run_psyop_cancel` scraps it. Each is one call, which answers
+//!    when its step has ended.
+//! 2. **Steps go in order.** A gather is refused where a run is begun;
+//!    a stage is refused before the gather, and unless it is the next
+//!    one. What is refused says which step is next. Stages are
+//!    numbered from 1.
+//! 3. **What a step is to be given is kept**: after the gather, every
+//!    post gathered; after a stage, what passed it. That is all a run
+//!    is, between two steps.
+//! 4. **A stage that fails changes nothing.** What it was given is
+//!    kept still, and it is still the next step.
+//! 5. **What passes the last stage is delivered**: put in the queue,
+//!    each post with its score and the psyop's message, and kept as
+//!    delivered by the psyop, which never delivers it again. A psyop
+//!    with no stage delivers at its gather.
+//! 6. **Once delivered, nothing of the run is kept.** Nor after a
+//!    cancel, nor after a gather that fails.
+//! 7. **One step of a psyop at a time.** A cancel stops a step in
+//!    progress, and waits for it to have stopped before it scraps the
+//!    run.
+//! 8. **How a run last ended is kept**, for `get_psyop` to state.
 
-use std::sync::PoisonError;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, PoisonError};
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use sqlx::types::Json;
+use tokio::sync::Notify;
 
 use crate::arguments::Mills;
 use crate::money::usd;
@@ -35,30 +47,55 @@ use crate::store::failed;
 use crate::x::model::Post;
 use crate::{credentials, gather, queue};
 
-/// What a stage was given, kept until the stage has run: rule 3.
+/// How long a gather waits for a person where it does not say, in
+/// seconds.
+pub const WAIT: u64 = 3600;
+
+/// How long a gather waits for a person at most, in seconds.
+pub const LONGEST: u64 = 86_400;
+
+/// A run, between two steps: rule 3.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-struct Pending {
-    /// Which stage it is for, the first being 0. One past the last is
-    /// the delivery.
-    stage: usize,
-    /// What it was given: the posts, each with the score it has so
-    /// far.
-    posts: Vec<Scored>,
-    /// How many posts the run gathered.
-    gathered: usize,
-    /// How many posts passed each stage before this one.
-    passed: Vec<usize>,
-    /// What gathering cost.
-    cost: Mills,
-    /// Why gathering ended early, where it did.
+pub struct Progress {
+    /// How many stages have run: the next is one more, as they are
+    /// numbered.
+    pub stage: usize,
+    /// What the next step is to be given: the posts, each with the
+    /// score it has so far.
+    pub posts: Vec<Scored>,
+    /// How many posts the gather gave.
+    pub gathered: usize,
+    /// How many posts passed each stage so far.
+    pub passed: Vec<usize>,
+    /// What the gather cost.
+    pub cost: Mills,
+    /// Why the gather ended early, where it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    stopped: Option<String>,
+    pub stopped: Option<String>,
 }
 
-/// What holds a psyop as running, until it is let go: rule 2.
+/// What stops a step in progress: rule 7.
+#[derive(Default)]
+pub struct Stop {
+    stopped: AtomicBool,
+    told: Notify,
+}
+
+impl Stop {
+    /// Resolves once the step is told to stop.
+    async fn asked(&self) {
+        while !self.stopped.load(Ordering::SeqCst) {
+            self.told.notified().await;
+        }
+    }
+}
+
+/// What holds a psyop as having a step in progress, until it is let
+/// go: rule 7.
 struct Running<'a> {
     state: &'a State,
     name: String,
+    stop: Arc<Stop>,
 }
 
 impl Drop for Running<'_> {
@@ -67,87 +104,204 @@ impl Drop for Running<'_> {
     }
 }
 
-/// Keep what a stage is given: rule 3.
-async fn keep(instance: &PgPool, name: &str, pending: &Pending) -> Result<(), String> {
-    sqlx::query("update psyops set pending = $2 where name = $1").bind(name).bind(Json(pending)).execute(instance).await.map_err(failed)?;
+/// Begin a step of the psyop `name`: rule 7.
+fn begun<'a>(state: &'a State, name: &str) -> Result<Running<'a>, String> {
+    let mut running = state.running.lock().unwrap_or_else(PoisonError::into_inner);
+    if running.contains_key(name) {
+        return Err(format!("a step of the psyop `{name}` is in progress, and one is run at a time: wait for it, or `run_psyop_cancel` it"));
+    }
+    let stop = Arc::new(Stop::default());
+    running.insert(name.to_string(), Arc::clone(&stop));
+    Ok(Running { state, name: name.to_string(), stop })
+}
+
+/// The run of a psyop, where one is begun: rule 3.
+pub fn progress(kept: &Kept) -> Option<Progress> {
+    kept.pending.clone().and_then(|pending| serde_json::from_value(pending).ok())
+}
+
+/// What is said of the step that is next, of a psyop with `stages`.
+fn next(progress: &Progress, stages: usize) -> Value {
+    json!({ "stage": progress.stage + 1, "of": stages })
+}
+
+/// A run, as `get_psyop` states it.
+pub fn stated(kept: &Kept) -> Option<Value> {
+    progress(kept).map(|progress| json!({ "next": next(&progress, kept.psyop.stages.len()), "posts": progress.posts.len(), "gathered": progress.gathered, "passed": progress.passed, "cost": usd(progress.cost) }))
+}
+
+/// Keep a run, or with none, forget it: rules 3 and 6.
+async fn keep(instance: &PgPool, name: &str, progress: Option<&Progress>) -> Result<(), String> {
+    sqlx::query("update psyops set pending = $2 where name = $1").bind(name).bind(progress.map(Json)).execute(instance).await.map_err(failed)?;
     Ok(())
 }
 
-/// Keep how a run ended: rule 5. `done` says nothing is left to take
-/// up.
-async fn ended(instance: &PgPool, name: &str, outcome: &Value, done: bool, now: DateTime<Utc>) -> Result<(), String> {
-    sqlx::query("update psyops set last_ran = $2, last_outcome = $3, pending = case when $4 then null else pending end where name = $1").bind(name).bind(now).bind(Json(outcome)).bind(done).execute(instance).await.map_err(failed)?;
+/// Keep how a run ended: rule 8.
+async fn ended(instance: &PgPool, name: &str, outcome: &Value, now: DateTime<Utc>) -> Result<(), String> {
+    sqlx::query("update psyops set last_ran = $2, last_outcome = $3 where name = $1").bind(name).bind(now).bind(Json(outcome)).execute(instance).await.map_err(failed)?;
     Ok(())
 }
 
-/// What a run begins with: what a failed stage was given, or what the
-/// psyop gathers now. Rule 3.
-async fn begun(state: &State, kept: &Kept, now: DateTime<Utc>) -> Result<Pending, String> {
-    if let Some(pending) = kept.pending.clone().and_then(|pending| serde_json::from_value::<Pending>(pending).ok())
-        && pending.stage <= kept.psyop.stages.len()
-    {
-        return Ok(pending);
-    }
-    let ready = credentials::ready(state, now).await.map_err(|failure| failure.to_string())?;
-    let gathered = gather::gather(state, &ready, &kept.name, &kept.psyop, now).await.map_err(|failure| format!("gathering failed: {failure}"))?;
-    Ok(Pending { stage: 0, gathered: gathered.posts.len(), posts: gathered.posts.into_iter().map(|post| Scored { post, score: 1.0 }).collect(), passed: Vec::new(), cost: gathered.cost, stopped: gathered.stopped })
-}
-
-/// `run_psyop`: rules 1 to 5.
-pub async fn run(state: &State, name: &str, now: DateTime<Utc>) -> Result<Value, String> {
-    let instance = state.store.instance(&state.client).await?;
-    let Some(kept) = psyops::kept(instance, name).await? else { return Err(psyops::none(name)) };
-    // Rule 2.
-    if !state.running.lock().unwrap_or_else(PoisonError::into_inner).insert(name.to_string()) {
-        return Err(format!("the psyop `{name}` runs already, and one run of it is made at a time"));
-    }
-    let _running = Running { state, name: name.to_string() };
-    let resumed = kept.pending.is_some();
-    let mut pending = match begun(state, &kept, now).await {
-        Ok(pending) => pending,
-        Err(why) => {
-            ended(instance, name, &json!({ "ended": "failed", "why": why }), true, now).await?;
-            return Err(format!("the psyop `{name}` failed: {why}"));
-        }
-    };
-    while pending.stage < kept.psyop.stages.len() {
-        // Rule 3.
-        keep(instance, name, &pending).await?;
-        let posts: Vec<Post> = pending.posts.iter().map(|scored| scored.post.clone()).collect();
-        match rank::stage(state, &kept.psyop.stages[pending.stage], posts).await {
-            Ok(passed) => {
-                pending.passed.push(passed.len());
-                pending.posts = passed;
-                pending.stage += 1;
-            }
-            Err(why) => {
-                let outcome = json!({ "ended": "failed", "stage": pending.stage, "why": why, "gathered": pending.gathered, "passed": pending.passed, "cost": usd(pending.cost) });
-                ended(instance, name, &outcome, false, now).await?;
-                return Err(format!("the psyop `{name}` failed at stage {}, of {} posts: {why}. What that stage was given is kept, and the next run begins there", pending.stage, pending.posts.len()));
-            }
-        }
-    }
-    keep(instance, name, &pending).await?;
-    // Rule 4.
+/// Deliver what passed the last step, and forget the run: rules 5 and
+/// 6. Answers how the run ended.
+async fn delivered(instance: &PgPool, kept: &Kept, progress: &Progress, now: DateTime<Utc>) -> Result<Value, String> {
     let mut queued = 0;
-    for scored in &pending.posts {
-        if queue::put(instance, &scored.post.id, scored.score, name, kept.psyop.message.as_deref(), now).await? {
+    for scored in &progress.posts {
+        if queue::put(instance, &scored.post.id, scored.score, &kept.name, kept.psyop.message.as_deref(), now).await? {
             queued += 1;
         }
-        sqlx::query("insert into delivered (psyop, post_id) values ($1, $2) on conflict do nothing").bind(name).bind(&scored.post.id).execute(instance).await.map_err(failed)?;
+        sqlx::query("insert into delivered (psyop, post_id) values ($1, $2) on conflict do nothing").bind(&kept.name).bind(&scored.post.id).execute(instance).await.map_err(failed)?;
     }
-    // Rule 5.
-    let mut outcome = json!({ "ended": "delivered", "gathered": pending.gathered, "passed": pending.passed, "queued": queued, "cost": usd(pending.cost) });
-    if let Some(stopped) = &pending.stopped {
+    keep(instance, &kept.name, None).await?;
+    let mut outcome = json!({ "ended": "delivered", "gathered": progress.gathered, "passed": progress.passed, "queued": queued, "cost": usd(progress.cost) });
+    if let Some(stopped) = &progress.stopped {
         outcome["gathering_stopped"] = json!(stopped);
     }
-    if resumed {
-        outcome["resumed"] = json!(true);
-    }
-    ended(instance, name, &outcome, true, now).await?;
-    outcome["name"] = json!(name);
+    ended(instance, &kept.name, &outcome, now).await?;
     outcome["in_queue"] = json!(queue::count(instance).await?);
     Ok(outcome)
+}
+
+/// How long a gather waits for a person, where it asks `seconds`.
+pub fn wait(seconds: Option<u64>) -> Result<Duration, String> {
+    match seconds.unwrap_or(WAIT) {
+        0 => Err("`timeout_seconds` is how long to wait for a person, and is at least 1".to_string()),
+        seconds if seconds > LONGEST => Err(format!("`timeout_seconds` is {LONGEST} at most, a day, and {seconds} was asked for")),
+        seconds => Ok(Duration::from_secs(seconds)),
+    }
+}
+
+/// `run_psyop_gather`: rules 1 to 3, 5 and 6. `timeout` is how long a
+/// psyop with a For You source waits for a person.
+pub async fn gather(state: &State, name: &str, timeout: Duration, now: DateTime<Utc>) -> Result<Value, String> {
+    let instance = state.store.instance(&state.client).await?;
+    let Some(kept) = psyops::kept(instance, name).await? else { return Err(psyops::none(name)) };
+    let stages = kept.psyop.stages.len();
+    // Rule 2.
+    if let Some(progress) = progress(&kept) {
+        return Err(format!("a run of the psyop `{name}` is begun, and has gathered: its next step is stage {} of {stages}. Run that with `run_psyop_stage`, or scrap the run with `run_psyop_cancel`", progress.stage + 1));
+    }
+    let running = begun(state, name)?;
+    let work = async {
+        let ready = credentials::ready(state, now).await.map_err(|failure| failure.to_string())?;
+        crate::scroll::waited(state, &kept, timeout).await?;
+        gather::gather(state, &ready, name, &kept.psyop, now).await.map_err(|failure| format!("gathering failed: {failure}"))
+    };
+    let gathered = tokio::select! {
+        gathered = work => gathered,
+        () = running.stop.asked() => Err("the run was cancelled".to_string()),
+    };
+    let gathered = match gathered {
+        Ok(gathered) => gathered,
+        // Rule 6.
+        Err(why) => {
+            ended(instance, name, &json!({ "ended": "failed", "step": "gather", "why": why }), now).await?;
+            return Err(format!("the psyop `{name}` gathered nothing: {why}"));
+        }
+    };
+    let progress = Progress { stage: 0, gathered: gathered.posts.len(), posts: gathered.posts.into_iter().map(|post| Scored { post, score: 1.0 }).collect(), passed: Vec::new(), cost: gathered.cost, stopped: gathered.stopped };
+    // Rule 5: with no stage, the gather is the last step.
+    if stages == 0 {
+        let mut outcome = delivered(instance, &kept, &progress, now).await?;
+        outcome["name"] = json!(name);
+        return Ok(outcome);
+    }
+    // Rule 3.
+    keep(instance, name, Some(&progress)).await?;
+    let mut outcome = json!({ "name": name, "gathered": progress.gathered, "cost": usd(progress.cost), "next": next(&progress, stages) });
+    if let Some(stopped) = &progress.stopped {
+        outcome["gathering_stopped"] = json!(stopped);
+    }
+    Ok(outcome)
+}
+
+/// `run_psyop_stage`: rules 1 to 6. `number` is the stage, the first
+/// being 1.
+pub async fn stage(state: &State, name: &str, number: u64, now: DateTime<Utc>) -> Result<Value, String> {
+    let instance = state.store.instance(&state.client).await?;
+    let Some(kept) = psyops::kept(instance, name).await? else { return Err(psyops::none(name)) };
+    let stages = kept.psyop.stages.len();
+    let wanted = usize::try_from(number).unwrap_or(usize::MAX);
+    // Rule 2.
+    if wanted == 0 || wanted > stages {
+        return Err(match stages {
+            0 => format!("the psyop `{name}` has no stage: its gather delivers"),
+            stages => format!("the psyop `{name}` has {stages} stages, numbered from 1, and {number} is none of them"),
+        });
+    }
+    let Some(mut progress) = progress(&kept) else {
+        return Err(format!("no run of the psyop `{name}` is begun: `run_psyop_gather` comes first, and then stage 1"));
+    };
+    let next = progress.stage + 1;
+    if wanted < next {
+        return Err(format!("stage {number} of the psyop `{name}` has run already in this run: the next step is stage {next} of {stages}"));
+    }
+    if wanted > next {
+        return Err(format!("stage {next} of the psyop `{name}` has not run yet, and comes before stage {number}"));
+    }
+    let running = begun(state, name)?;
+    let given = progress.posts.len();
+    let posts: Vec<Post> = progress.posts.iter().map(|scored| scored.post.clone()).collect();
+    let ran = tokio::select! {
+        ran = rank::stage(state, &kept.psyop.stages[progress.stage], posts) => ran,
+        () = running.stop.asked() => Err("the run was cancelled".to_string()),
+    };
+    let passed = match ran {
+        Ok(passed) => passed,
+        // Rule 4.
+        Err(why) => {
+            ended(instance, name, &json!({ "ended": "failed", "step": "stage", "stage": number, "why": why }), now).await?;
+            return Err(format!("stage {number} of {stages} of the psyop `{name}` failed, of {given} posts: {why}. Nothing has changed: it is still the next step, and may be run again"));
+        }
+    };
+    progress.passed.push(passed.len());
+    progress.posts = passed;
+    progress.stage = wanted;
+    let mut outcome = json!({ "name": name, "stage": number, "of": stages, "given": given, "passed": progress.posts.len() });
+    if wanted == stages {
+        // Rule 5.
+        let ending = delivered(instance, &kept, &progress, now).await?;
+        for member in ["ended", "queued", "in_queue", "cost"] {
+            outcome[member] = ending[member].clone();
+        }
+    } else {
+        // Rule 3.
+        keep(instance, name, Some(&progress)).await?;
+        outcome["next"] = self::next(&progress, stages);
+    }
+    Ok(outcome)
+}
+
+/// `run_psyop_cancel`: rules 6 and 7. Answers what was scrapped.
+pub async fn cancel(state: &State, name: &str, now: DateTime<Utc>) -> Result<Value, String> {
+    let instance = state.store.instance(&state.client).await?;
+    if psyops::kept(instance, name).await?.is_none() {
+        return Err(psyops::none(name));
+    }
+    // Rule 7: a step in progress is told to stop, and waited for.
+    let stop = state.running.lock().unwrap_or_else(PoisonError::into_inner).get(name).cloned();
+    let stopped = stop.is_some();
+    if let Some(stop) = stop {
+        stop.stopped.store(true, Ordering::SeqCst);
+        stop.told.notify_one();
+        while state.running.lock().unwrap_or_else(PoisonError::into_inner).contains_key(name) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+    // What is there now, the step having ended however it ended.
+    let Some(kept) = psyops::kept(instance, name).await? else { return Err(psyops::none(name)) };
+    let begun = progress(&kept);
+    keep(instance, name, None).await?;
+    let was = match (&begun, stopped) {
+        (Some(progress), _) => format!("a run that had gathered {} posts, and whose next step was stage {} of {}", progress.gathered, progress.stage + 1, kept.psyop.stages.len()),
+        (None, true) => "a gather in progress".to_string(),
+        (None, false) => "nothing: no run of it was begun".to_string(),
+    };
+    let cancelled = begun.is_some() || stopped;
+    if cancelled {
+        ended(instance, name, &json!({ "ended": "cancelled" }), now).await?;
+    }
+    Ok(json!({ "name": name, "cancelled": cancelled, "was": was }))
 }
 
 #[cfg(test)]
@@ -160,90 +314,127 @@ mod tests {
     use crate::state::{at, block_on, faked};
     use crate::x::model::answered;
 
+    const HOUR: Duration = Duration::from_secs(3600);
+
     /// The posts in the queue, by id, in order.
     async fn queued(state: &State) -> Vec<(String, f64)> {
         let read = queue::read(state, Asked::default()).await.expect("read");
         read["posts"].as_array().expect("posts").iter().map(|post| (post["post_id"].as_str().expect("an id").to_string(), (post["score"].as_f64().expect("a score") * 1000.0).round() / 1000.0)).collect()
     }
 
+    /// A psyop of two stages: a rating that keeps half and more, and a
+    /// ranking that keeps the best two.
+    fn staged() -> psyops::Psyop {
+        psyop(json!({
+            "sources": [{ "type": "timeline", "max_posts": 10 }],
+            "stages": [
+                { "type": "rate", "agent": { "name": "judge" }, "instructions": "How good?", "levels": ["bad", "fair", "good"], "output_threshold": 0.5 },
+                { "type": "rank", "agent": { "name": "judge" }, "instructions": "Which?", "output_top": { "type": "fixed", "value": 2 } }
+            ],
+            "message": "Worth a reply."
+        }))
+    }
+
     #[test]
-    fn a_run_gathers_ranks_and_queues_and_never_delivers_a_post_twice() {
+    fn a_wait_is_an_hour_unless_said_and_a_day_at_most() {
+        assert_eq!((wait(None), wait(Some(1)), wait(Some(86_400))), (Ok(HOUR), Ok(Duration::from_secs(1)), Ok(Duration::from_secs(86_400))));
+        assert!(wait(Some(0)).expect_err("nothing").contains("at least 1") && wait(Some(86_401)).expect_err("too long").contains("86400 at most"));
+    }
+
+    #[test]
+    fn a_run_is_stepped_through_in_order_and_leaves_nothing() {
         block_on(async {
             let Some((state, x)) = faked("run").await else { return };
             seed(&state, true, Some(at(172_800))).await;
             let fake = state.decisions_fake();
             fake.rankers.lock().expect("the fake").push(judge());
-            let it = psyop(json!({
-                "sources": [{ "type": "timeline", "max_posts": 10 }],
-                "stages": [
-                    { "type": "rate", "agent": { "name": "judge" }, "instructions": "How good?", "levels": ["bad", "fair", "good"], "output_threshold": 0.5 },
-                    { "type": "rank", "agent": { "name": "judge" }, "instructions": "Which?", "output_top": { "type": "fixed", "value": 2 } }
-                ],
-                "message": "Worth a reply."
-            }));
-            psyops::set(&state, "eth", it, at(0)).await.expect("set");
-            assert!(run(&state, "none", at(0)).await.expect_err("no psyop").contains("there is no psyop named `none`"));
+            psyops::set(&state, "eth", staged(), at(0)).await.expect("set");
+            assert!(gather(&state, "none", HOUR, at(0)).await.expect_err("no psyop").contains("there is no psyop named `none`"));
+            // Rule 2: no stage before the gather, and none that the psyop has not.
+            assert!(stage(&state, "eth", 1, at(0)).await.expect_err("no run").contains("`run_psyop_gather` comes first"));
+            assert!(stage(&state, "eth", 3, at(0)).await.expect_err("no such stage").contains("has 2 stages, numbered from 1"));
+            assert!(stage(&state, "eth", 0, at(0)).await.is_err());
             // `1` is bad; the rest are good or fair. Of those, `4` is chosen most, then `3`.
             *fake.decider.lock().expect("the fake") = Some(deciding(|id| if id == "1" { 0 } else if id == "2" { 1 } else { 2 }, |id| match id { "4" => 5.0, "3" => 3.0, _ => 2.0 }));
             x.answer(200, answered(&[("1", "7", "a", 0), ("2", "7", "b", 0), ("3", "8", "c", 0), ("4", "8", "d", 0)], None));
-            let outcome = run(&state, "eth", at(0)).await.expect("ran");
-            // Four posts and two authors.
-            assert_eq!(outcome, json!({ "ended": "delivered", "gathered": 4, "passed": [3, 2], "queued": 2, "cost": 0.04, "name": "eth", "in_queue": 2 }));
+            // Rule 3: four posts and two authors, kept for stage 1.
+            assert_eq!(gather(&state, "eth", HOUR, at(0)).await, Ok(json!({ "name": "eth", "gathered": 4, "cost": 0.04, "next": { "stage": 1, "of": 2 } })));
+            assert_eq!(psyops::get(&state, "eth").await.expect("a psyop")["progress"], json!({ "next": { "stage": 1, "of": 2 }, "posts": 4, "gathered": 4, "passed": [], "cost": 0.04 }));
+            // Rule 2: no second gather, and no stage but the next.
+            assert!(gather(&state, "eth", HOUR, at(1)).await.expect_err("begun").contains("its next step is stage 1 of 2"));
+            assert!(stage(&state, "eth", 2, at(1)).await.expect_err("out of turn").contains("stage 1 of the psyop `eth` has not run yet"));
+            assert_eq!((x.count(), fake.count(), queued(&state).await.len()), (1, 0, 0));
+            assert_eq!(stage(&state, "eth", 1, at(2)).await, Ok(json!({ "name": "eth", "stage": 1, "of": 2, "given": 4, "passed": 3, "next": { "stage": 2, "of": 2 } })));
+            assert!(stage(&state, "eth", 1, at(3)).await.expect_err("ran").contains("stage 1 of the psyop `eth` has run already in this run: the next step is stage 2 of 2"));
+            // Rule 5: the last stage delivers.
+            assert_eq!(stage(&state, "eth", 2, at(4)).await, Ok(json!({ "name": "eth", "stage": 2, "of": 2, "given": 3, "passed": 2, "ended": "delivered", "queued": 2, "in_queue": 2, "cost": 0.04 })));
             assert_eq!(queued(&state).await, [("4".to_string(), 0.5), ("3".to_string(), 0.3)]);
+            // Rule 6: nothing of the run is kept, and the next begins with a gather.
             let got = psyops::get(&state, "eth").await.expect("a psyop");
-            assert_eq!((got["last_ran"].clone(), got["last_outcome"]["queued"].clone(), got.get("resumes"), got["running"].clone()), (json!("2027-01-15T08:00:00Z"), json!(2), None, json!(false)));
-            // Rule 4: a second run, with one new post, delivers the new one and no other.
+            assert_eq!((got.get("progress"), got["last_outcome"]["ended"].clone(), got["last_outcome"]["passed"].clone(), got["last_ran"].clone()), (None, json!("delivered"), json!([3, 2]), json!("2027-01-15T08:00:04Z")));
+            assert!(stage(&state, "eth", 1, at(5)).await.expect_err("no run").contains("`run_psyop_gather` comes first"));
+            // A second run, with one new post, delivers the new one and no other.
             x.answer(200, answered(&[("3", "8", "c", 0), ("4", "8", "d", 0), ("5", "9", "e", 0)], None));
-            let again = run(&state, "eth", at(1000)).await.expect("ran");
-            assert_eq!((again["gathered"].clone(), again["passed"].clone(), again["queued"].clone(), again["in_queue"].clone()), (json!(1), json!([1, 1]), json!(1), json!(3)));
-            assert_eq!(queued(&state).await.last().expect("a post"), &("5".to_string(), 1.0));
+            assert_eq!(gather(&state, "eth", HOUR, at(1000)).await.expect("gathered")["gathered"], json!(1));
+            stage(&state, "eth", 1, at(1001)).await.expect("staged");
+            let last = stage(&state, "eth", 2, at(1002)).await.expect("staged");
+            assert_eq!((last["queued"].clone(), last["in_queue"].clone()), (json!(1), json!(3)));
         });
     }
 
     #[test]
-    fn a_run_that_fails_at_a_stage_is_taken_up_there() {
+    fn a_stage_that_fails_is_still_the_next_and_a_cancel_scraps_the_run() {
         block_on(async {
-            let Some((state, x)) = faked("run_resume").await else { return };
+            let Some((state, x)) = faked("run_fail").await else { return };
             seed(&state, true, Some(at(172_800))).await;
             let fake = state.decisions_fake();
             fake.rankers.lock().expect("the fake").push(judge());
-            let it = psyop(json!({ "sources": [{ "type": "mentions", "max_posts": 5 }], "stages": [{ "type": "bare" }, { "type": "rank", "agent": { "name": "judge" }, "instructions": "Which?", "output_top": { "type": "fixed", "value": 1 } }] }));
-            psyops::set(&state, "m", it, at(0)).await.expect("set");
+            psyops::set(&state, "eth", staged(), at(0)).await.expect("set");
+            // Nothing to cancel is said, and is no error.
+            assert_eq!(cancel(&state, "eth", at(0)).await, Ok(json!({ "name": "eth", "cancelled": false, "was": "nothing: no run of it was begun" })));
+            assert!(cancel(&state, "none", at(0)).await.is_err());
             x.answer(200, answered(&[("1", "7", "a", 0), ("2", "7", "b", 0)], None));
-            // The agent that ranks answers no decisions.
-            let failed = run(&state, "m", at(0)).await.expect_err("failed");
-            assert!(failed.contains("failed at stage 1, of 2 posts: that agent's image answers no structured decisions") && failed.contains("the next run begins there"), "{failed}");
-            let got = psyops::get(&state, "m").await.expect("a psyop");
-            assert_eq!((got["last_outcome"].clone(), got["resumes"].clone()), (json!({ "ended": "failed", "stage": 1, "why": "that agent's image answers no structured decisions, so it cannot rank", "gathered": 2, "passed": [2], "cost": 0.02 }), json!(true)));
-            assert_eq!(queue::count(state.store.instance(&state.client).await.expect("the database")).await, Ok(0));
-            // Rule 3: the next run asks X nothing, and begins at the stage that failed.
-            *fake.decider.lock().expect("the fake") = Some(deciding(|_| 0, |id| if id == "2" { 3.0 } else { 1.0 }));
-            let resumed = run(&state, "m", at(60)).await.expect("ran");
-            assert_eq!(resumed, json!({ "ended": "delivered", "gathered": 2, "passed": [2, 1], "queued": 1, "cost": 0.02, "resumed": true, "name": "m", "in_queue": 1 }));
-            assert_eq!((x.count(), queued(&state).await), (1, vec![("2".to_string(), 0.75)]));
-            assert_eq!(psyops::get(&state, "m").await.expect("a psyop").get("resumes"), None);
+            gather(&state, "eth", HOUR, at(0)).await.expect("gathered");
+            // Rule 4: the agent that ranks answers no decisions.
+            let failed = stage(&state, "eth", 1, at(1)).await.expect_err("failed");
+            assert!(failed.contains("stage 1 of 2 of the psyop `eth` failed, of 2 posts: that agent's image answers no structured decisions") && failed.contains("it is still the next step"), "{failed}");
+            let got = psyops::get(&state, "eth").await.expect("a psyop");
+            assert_eq!((got["progress"]["next"].clone(), got["progress"]["posts"].clone(), got["last_outcome"]["stage"].clone()), (json!({ "stage": 1, "of": 2 }), json!(2), json!(1)));
+            *fake.decider.lock().expect("the fake") = Some(deciding(|_| 2, |id| if id == "2" { 3.0 } else { 1.0 }));
+            assert_eq!(stage(&state, "eth", 1, at(2)).await.expect("staged")["passed"], json!(2));
+            // Rule 6: cancelled between stages, nothing is kept, and nothing was queued.
+            assert_eq!(cancel(&state, "eth", at(3)).await, Ok(json!({ "name": "eth", "cancelled": true, "was": "a run that had gathered 2 posts, and whose next step was stage 2 of 2" })));
+            let got = psyops::get(&state, "eth").await.expect("a psyop");
+            assert_eq!((got.get("progress"), got["last_outcome"].clone(), queued(&state).await.len()), (None, json!({ "ended": "cancelled" }), 0));
+            assert!(stage(&state, "eth", 2, at(4)).await.expect_err("no run").contains("`run_psyop_gather` comes first"));
+            // A gather may begin again, and what was not delivered is gathered again.
+            x.answer(200, answered(&[("1", "7", "a", 0), ("2", "7", "b", 0)], None));
+            assert_eq!(gather(&state, "eth", HOUR, at(1000)).await.expect("gathered")["gathered"], json!(2));
+            // Replacing the psyop scraps its run, and says so.
+            assert_eq!(psyops::set(&state, "eth", staged(), at(1001)).await.expect("set")["scrapped"], json!(true));
+            assert_eq!(psyops::get(&state, "eth").await.expect("a psyop").get("progress"), None);
         });
     }
 
     #[test]
-    fn one_run_at_a_time_and_a_run_with_nothing_set_up_fails() {
+    fn a_psyop_with_no_stage_delivers_at_its_gather_and_one_step_runs_at_a_time() {
         block_on(async {
-            let Some((state, x)) = faked("run_once").await else { return };
+            let Some((state, x)) = faked("run_bare").await else { return };
             psyops::set(&state, "t", psyop(json!({ "sources": [{ "type": "timeline", "max_posts": 10 }] })), at(0)).await.expect("set");
-            // X is not set up.
-            assert!(run(&state, "t", at(0)).await.expect_err("not set up").contains("the psyop `t` failed: X is not set up"));
-            assert_eq!(psyops::get(&state, "t").await.expect("a psyop")["last_outcome"]["ended"], json!("failed"));
-            // Rule 2.
-            state.running.lock().expect("running").insert("t".to_string());
-            assert!(run(&state, "t", at(0)).await.expect_err("runs").contains("runs already"));
+            // X is not set up: nothing is gathered, and no run is begun.
+            assert!(gather(&state, "t", HOUR, at(0)).await.expect_err("not set up").contains("the psyop `t` gathered nothing: X is not set up"));
+            let got = psyops::get(&state, "t").await.expect("a psyop");
+            assert_eq!((got.get("progress"), got["last_outcome"]["ended"].clone(), got["last_outcome"]["step"].clone()), (None, json!("failed"), json!("gather")));
+            assert!(stage(&state, "t", 1, at(0)).await.expect_err("no stage").contains("has no stage: its gather delivers"));
+            // Rule 7.
+            state.running.lock().expect("running").insert("t".to_string(), Arc::new(Stop::default()));
+            assert!(gather(&state, "t", HOUR, at(0)).await.expect_err("in progress").contains("a step of the psyop `t` is in progress"));
             state.running.lock().expect("running").clear();
-            // A psyop with no stage queues all it gathers, and a run that gathers nothing queues nothing.
+            // Rule 5: the gather is the last step.
             seed(&state, true, Some(at(172_800))).await;
             x.answer(200, answered(&[("1", "7", "a", 0)], None));
-            assert_eq!(run(&state, "t", at(0)).await.expect("ran")["queued"], json!(1));
-            x.answer(200, json!({ "meta": { "result_count": 0 } }));
-            let nothing = run(&state, "t", at(2000)).await.expect("ran");
-            assert_eq!((nothing["gathered"].clone(), nothing["queued"].clone(), nothing["in_queue"].clone()), (json!(0), json!(0), json!(1)));
+            assert_eq!(gather(&state, "t", HOUR, at(0)).await, Ok(json!({ "ended": "delivered", "gathered": 1, "passed": [], "queued": 1, "cost": 0.015, "in_queue": 1, "name": "t" })));
+            assert_eq!(psyops::get(&state, "t").await.expect("a psyop").get("progress"), None);
             // It is let go of when it ends, however it ends.
             assert!(state.running.lock().expect("running").is_empty());
         });
