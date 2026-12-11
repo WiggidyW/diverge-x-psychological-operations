@@ -275,7 +275,7 @@ and it costs neither anything.
 - **Pictures and videos are not kept.**
 - **It is cleaned when it is written to**, which is the only time it
   grows: every entry older than 24 hours is deleted, and then the
-  oldest, until what is kept is 256 MiB at most.
+  oldest, until what is kept is 1 GiB at most.
 
 ## Money
 

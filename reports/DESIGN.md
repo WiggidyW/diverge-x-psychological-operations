@@ -337,7 +337,7 @@ The tool has no timer, so the cache is cleaned when it is written to,
 which is the only time it grows.
 
 - **An entry older than 24 hours is deleted**, and is never served.
-- **The table holds 256 MiB of answers at most.** Past that, the
+- **The table holds 1 GiB of answers at most.** Past that, the
   oldest are deleted until it is under.
 - **An answer over 1 MiB is not kept.**
 - **What X charged for on an earlier day is deleted** in the same

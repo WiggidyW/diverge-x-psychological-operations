@@ -35,7 +35,7 @@ pub const USUAL: u64 = 900;
 pub const LONGEST: u64 = 86_400;
 
 /// How many bytes of answers are kept at most: rule 5.
-pub const BUDGET: i64 = 256 * 1024 * 1024;
+pub const BUDGET: i64 = 1024 * 1024 * 1024;
 
 /// How many bytes one answer may be to be kept: rule 4.
 pub const ENTRY: usize = 1024 * 1024;
