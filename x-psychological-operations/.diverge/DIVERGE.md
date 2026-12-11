@@ -469,10 +469,11 @@
       }
     }
   },
-  "memory": 268435456,
+  "memory": 1073741824,
   "disk": 1073741824,
   "mode": "lazy",
-  "scope": "instance"
+  "scope": "instance",
+  "frontend": true
 }
 ---
 

@@ -33,7 +33,7 @@ use tokio::sync::OnceCell;
 const ENSURED: u32 = 3;
 
 /// The instance's tables.
-const INSTANCE: [&str; 9] = [
+const INSTANCE: [&str; 11] = [
     // The account: one row at most.
     "create table if not exists x_account (one boolean primary key default true check (one), user_id text not null, handle text not null, access_token text not null, refresh_token text, expires_at timestamptz not null, scope text not null default '', lapsed boolean not null default false, saved_at timestamptz not null default now())",
     // What was spent, each with when and by which call.
@@ -52,6 +52,9 @@ const INSTANCE: [&str; 9] = [
     // The posts a person scrolled past in X's For You feed, by id,
     // which no psyop has taken yet. Filled elsewhere: rule 2.
     "create table if not exists for_you (post_id text primary key, seen timestamptz not null default now())",
+    // The agent's browser profile, packed, in pieces.
+    "create table if not exists browser_profile (one boolean primary key default true check (one), sha256 text not null, bytes bigint not null, pieces integer not null, kept timestamptz not null)",
+    "create table if not exists browser_profile_pieces (seq integer primary key, data bytea not null)",
 ];
 
 /// The image's tables.
@@ -100,9 +103,18 @@ pub struct Store {
 impl Store {
     /// A store on the databases at `instance` and `image`, and not on
     /// the proxy's.
-    #[cfg(test)]
     pub fn at(instance: String, image: String) -> Store {
         Store { at: Some((instance, image)), ..Store::default() }
+    }
+
+    /// The store of a program run by hand: on the two databases its
+    /// environment names, where it names both, and otherwise on the
+    /// proxy's. See [`BY_HAND`](crate::BY_HAND).
+    pub fn by_hand() -> Store {
+        match (std::env::var("X_TOOL_INSTANCE_DATABASE"), std::env::var("X_TOOL_IMAGE_DATABASE")) {
+            (Ok(instance), Ok(image)) => Store::at(instance, image),
+            _ => Store::default(),
+        }
     }
 
     /// Another tool's store of the same image: its own database at

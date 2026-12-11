@@ -164,11 +164,24 @@ impl X {
     pub async fn renew(&self, client_id: &str, client_secret: &str, refresh: &str) -> Result<Renewed, Failure> {
         let form = format!("grant_type=refresh_token&refresh_token={}&client_id={}", encoded(refresh), encoded(client_id));
         let request = self.http.post(format!("{}/oauth2/token", self.base)).basic_auth(client_id, Some(client_secret)).header("content-type", "application/x-www-form-urlencoded").body(form);
-        let body = X::said(request.send().await).await?;
+        X::tokens(X::said(request.send().await).await?)
+    }
+
+    /// Exchange X's approval of an account, `code`, for its tokens, as
+    /// the X App: rule 1. `verifier` is what the approval was asked
+    /// with, and `redirect` where X was told to send the browser back.
+    pub async fn exchange(&self, client_id: &str, client_secret: &str, code: &str, verifier: &str, redirect: &str) -> Result<Renewed, Failure> {
+        let form = format!("grant_type=authorization_code&code={}&redirect_uri={}&code_verifier={}", encoded(code), encoded(redirect), encoded(verifier));
+        let request = self.http.post(format!("{}/oauth2/token", self.base)).basic_auth(client_id, Some(client_secret)).header("content-type", "application/x-www-form-urlencoded").body(form);
+        X::tokens(X::said(request.send().await).await?)
+    }
+
+    /// The tokens in what X answered.
+    fn tokens(body: Value) -> Result<Renewed, Failure> {
         let text = |name: &str| body.get(name).and_then(Value::as_str).map(str::to_string);
         match (text("access_token"), body.get("expires_in").and_then(Value::as_i64)) {
             (Some(access_token), Some(expires_in)) => Ok(Renewed { access_token, refresh_token: text("refresh_token"), expires_in }),
-            _ => Err(Failure::Broken("X answered a renewal with no access token, or no time it lasts".to_string())),
+            _ => Err(Failure::Broken("X answered with no access token, or no time it lasts".to_string())),
         }
     }
 

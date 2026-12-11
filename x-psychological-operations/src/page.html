@@ -1,0 +1,395 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>X-Psychological-Operations</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #16181c; color: #e6e9ee; font: 14px/1.45 system-ui, sans-serif; overflow: hidden; }
+  #screen { position: fixed; inset: 0; }
+  #note { position: fixed; left: 50%; top: 12px; transform: translateX(-50%); max-width: calc(100% - 32px); padding: 6px 12px; border-radius: 999px;
+    background: #2a2d33; border: 1px solid #3a3e46; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4); }
+  #note[hidden] { display: none; }
+  #memory { position: fixed; left: 8px; bottom: 8px; padding: 2px 8px; border-radius: 4px; background: rgba(22, 24, 28, 0.8); color: #9aa0aa; font-size: 11px; pointer-events: none; }
+  #memory:empty { display: none; }
+  #panel { position: fixed; right: 16px; top: 16px; width: 400px; max-width: calc(100% - 32px); max-height: calc(100% - 32px);
+    box-sizing: border-box; display: flex; flex-direction: column; border-radius: 6px;
+    background: #2a2d33; border: 1px solid #5b8def; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5); }
+  #panel[hidden] { display: none; }
+  #panel h2 { flex: 0 0 auto; margin: 0; padding: 10px 12px 6px; font-size: 14px; cursor: move; user-select: none; touch-action: none; }
+  #panel .body { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 0 12px 12px; }
+  #panel p { margin: 0 0 8px; color: #b9bec7; }
+  #panel ol { margin: 0 0 8px; padding-left: 20px; }
+  #panel li { margin: 0 0 8px; }
+  #panel b { color: #ffffff; }
+  .copy { display: flex; align-items: flex-start; gap: 8px; margin-top: 4px; }
+  .copy pre { flex: 1 1 auto; min-width: 0; margin: 0; padding: 6px 8px; border-radius: 4px; max-height: 6em; overflow: auto; background: #16181c; border: 1px solid #3a3e46;
+    font: 12px/1.4 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+  #panel button { font: inherit; padding: 4px 10px; border-radius: 4px; cursor: pointer; background: #3a3e46; color: #e6e9ee; border: 1px solid #4a4f59; white-space: nowrap; }
+  #panel button.main { background: #5b8def; border-color: #5b8def; color: #0d1016; font-weight: 600; }
+  #panel button:disabled { opacity: 0.5; cursor: default; }
+  #panel label { display: block; margin: 8px 0 2px; color: #b9bec7; }
+  #panel input { width: 100%; box-sizing: border-box; padding: 6px 8px; border-radius: 4px; background: #16181c; color: #e6e9ee; border: 1px solid #3a3e46; font: 12px/1.4 ui-monospace, monospace; }
+  #panel .actions { display: flex; gap: 8px; margin-top: 12px; }
+  #panel .said { margin-top: 8px; color: #e0b34a; overflow-wrap: anywhere; }
+  #panel .said:empty { display: none; }
+  #panel .good { margin: 8px 0; padding: 8px; border-radius: 4px; background: #1d2b22; border: 1px solid #3d7a55; }
+</style>
+</head>
+<body>
+<div id="screen"></div>
+<div id="note" role="status">Starting…</div>
+<div id="memory"></div>
+<div id="panel" hidden>
+  <h2 id="title" title="Drag to move"></h2>
+  <div class="body" id="body"></div>
+</div>
+<script type="module">
+import RFB from "./novnc/core/rfb.js";
+
+const screen = document.getElementById("screen");
+const note = document.getElementById("note");
+const memory = document.getElementById("memory");
+const panel = document.getElementById("panel");
+const title = document.getElementById("title");
+const body = document.getElementById("body");
+
+let rfb = null;
+let connected = false;
+
+// ---- The display. Opening its connection is what starts the browser,
+// so the page connects whenever it is not connected, and connects again
+// after the browser was stopped for nobody looking.
+
+function connect() {
+  const url = new URL("vnc", location.href);
+  url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
+  rfb = new RFB(screen, url.href);
+  rfb.resizeSession = true;
+  rfb.scaleViewport = true;
+  rfb.addEventListener("connect", () => { connected = true; peek(); ask(); });
+  rfb.addEventListener("clipboard", (event) => { out(event.detail.text); });
+  rfb.addEventListener("disconnect", () => { connected = false; rfb = null; });
+}
+
+function say(status) {
+  const desktop = status.desktop || {};
+  if (desktop.browser === "failed") return "The browser failed: " + (desktop.detail || "no reason given");
+  if (desktop.browser === "restarting") return desktop.detail || "The browser is being started again.";
+  if (connected && desktop.browser === "running") return "";
+  return "Starting the browser…";
+}
+
+function megabytes(bytes) {
+  return typeof bytes === "number" ? Math.round(bytes / 1048576) + " MB" : null;
+}
+
+// ---- The panel: what the tool asks of a person, by its mode. It is
+// drawn again only when what it says changes, so that what a person has
+// typed into it stays.
+
+const MARGIN = 8;
+let put = null;
+function place() {
+  if (!put) return;
+  const left = Math.max(MARGIN, Math.min(put.left, innerWidth - panel.offsetWidth - MARGIN));
+  const top = Math.max(MARGIN, Math.min(put.top, innerHeight - 48));
+  panel.style.left = `${left}px`; panel.style.top = `${top}px`; panel.style.right = "auto";
+  panel.style.maxHeight = `${Math.max(48, innerHeight - top - MARGIN)}px`;
+}
+{
+  let held = null;
+  title.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) return;
+    const box = panel.getBoundingClientRect();
+    held = { x: event.clientX - box.left, y: event.clientY - box.top };
+    title.setPointerCapture(event.pointerId);
+    event.preventDefault();
+  });
+  title.addEventListener("pointermove", (event) => { if (!held) return; put = { left: event.clientX - held.x, top: event.clientY - held.y }; place(); });
+  const let_go = () => { held = null; };
+  title.addEventListener("pointerup", let_go);
+  title.addEventListener("pointercancel", let_go);
+  addEventListener("resize", place);
+}
+
+function make(tag, text, name) {
+  const made = document.createElement(tag);
+  if (text !== undefined) made.textContent = text;
+  if (name) made.className = name;
+  return made;
+}
+
+// A step of text, in which `**…**` is what to look for on X's page.
+function step(text) {
+  const item = make("li");
+  text.split("**").forEach((part, at) => item.append(at % 2 ? make("b", part) : document.createTextNode(part)));
+  return item;
+}
+
+// A value to paste into X's page, with its button. Copying writes it to
+// the person's clipboard and to the browser's, so a paste in either has it.
+function copy(value) {
+  const row = make("div", undefined, "copy");
+  const shown = make("pre", value);
+  const button = make("button", "Copy");
+  button.type = "button";
+  button.addEventListener("click", async () => {
+    into(value);
+    try { await navigator.clipboard.writeText(value); button.textContent = "Copied"; }
+    catch (error) {
+      const range = document.createRange(); range.selectNodeContents(shown);
+      const selection = getSelection(); selection.removeAllRanges(); selection.addRange(range);
+      button.textContent = "Select and copy";
+    }
+    setTimeout(() => { button.textContent = "Copy"; }, 2000);
+  });
+  row.append(shown, button);
+  return row;
+}
+
+// One of the panel's actions, asked of the tool. What it refuses is said.
+async function act(path, given, said, button) {
+  if (button) button.disabled = true;
+  if (said) said.textContent = "";
+  try {
+    const answered = await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(given || {}) });
+    if (!answered.ok) {
+      let why = "The tool refused, with status " + answered.status + ".";
+      try { why = (await answered.json()).error || why; } catch (error) {}
+      if (said) said.textContent = why;
+    }
+  } catch (error) {
+    if (said) said.textContent = "The tool is not answering.";
+  }
+  if (button) button.disabled = false;
+  look();
+}
+
+function x_app(of) {
+  title.textContent = "Register the X App";
+  body.append(make("p", "This is done once, for every agent's X tool on this daemon. X bills the account that registers the app for what the agents read and write, so it needs credit there."));
+  const steps = make("ol");
+  steps.append(step("**Sign in** to X's developer console, in the browser here, as the account that is to own the app."));
+  const what = step("If it asks what you will use X's API for: any **account name**, this as the **use case**, the three boxes ticked, and **Submit**.");
+  what.append(copy(of.description));
+  steps.append(what);
+  steps.append(step("Open **Apps**, and **Create App**: any name, the environment **Production**, and **Create**. It shows keys and a bearer token: they are not used, so close it."));
+  steps.append(step("Open the app, and its **Settings**. For **App permissions**, choose **Read and write**. For **Type of App**, choose **Web App, Automated App or Bot**."));
+  const website = step("As the **Website URL**, paste this:");
+  website.append(copy(of.website));
+  steps.append(website);
+  const callback = step("As the **Callback URI / Redirect URL**, paste this, exactly, and **Save**:");
+  callback.append(copy(of.callback));
+  steps.append(callback);
+  steps.append(step("X now shows a **Client ID** and a **Client Secret**, once. Copy each there, and paste it here."));
+  body.append(steps);
+  const id = make("input"); id.id = "client_id"; id.autocomplete = "off"; id.spellcheck = false;
+  const secret = make("input"); secret.id = "client_secret"; secret.autocomplete = "off"; secret.spellcheck = false;
+  const id_label = make("label", "Client ID"); id_label.htmlFor = "client_id";
+  const secret_label = make("label", "Client Secret"); secret_label.htmlFor = "client_secret";
+  const said = make("div", "", "said");
+  const done = make("button", "Done", "main"); done.type = "button";
+  done.addEventListener("click", () => act("x-app", { client_id: id.value, client_secret: secret.value }, said, done));
+  const actions = make("div", undefined, "actions"); actions.append(done);
+  body.append(id_label, id, secret_label, secret, actions, said);
+}
+
+function account(of, agent) {
+  title.textContent = agent ? `Sign ${agent} in to X` : "Sign the agent in to X";
+  const said = make("div", of.failed || "", "said");
+  if (of.approved) {
+    body.append(make("div", `X approved this tool as @${of.approved}.`, "good"));
+    body.append(make("p", "If that is the account this agent is to be, click Done. The agent then reads and writes on X as it."));
+    const done = make("button", "Done", "main"); done.type = "button";
+    done.addEventListener("click", () => act("done", {}, said, done));
+    const again = make("button", "Not this account"); again.type = "button";
+    again.addEventListener("click", () => act("again", {}, said, again));
+    const actions = make("div", undefined, "actions"); actions.append(done, again);
+    body.append(actions, said);
+    return;
+  }
+  const steps = make("ol");
+  steps.append(step("**Sign in** to X, in the browser here, as the account this agent is to be. If another account is signed in, sign out of it first."));
+  steps.append(step("Click **Approve the app** below. The browser goes to X's page for it."));
+  steps.append(step("On X's page, check the account it names, and **Authorize app**. The browser comes back here by itself."));
+  body.append(steps);
+  const approve = make("button", "Approve the app", "main"); approve.type = "button";
+  approve.addEventListener("click", () => act("approve", {}, said, approve));
+  const actions = make("div", undefined, "actions"); actions.append(approve);
+  body.append(actions, said);
+}
+
+function waiting() {
+  title.textContent = "The X App is being registered";
+  body.append(make("p", "Another agent's tool on this daemon is asking for the X App, which all of them share. Open that one to register it. This one goes on by itself once it is saved."));
+}
+
+let drawn = "";
+function draw(status) {
+  const of = status.mode === "x_app" ? status.x_app : status.mode === "account" ? status.account : null;
+  const now = JSON.stringify([status.mode, of, status.agent]);
+  if (now === drawn) return;
+  drawn = now;
+  body.replaceChildren();
+  if (status.mode === "x_app" && of) x_app(of);
+  else if (status.mode === "account" && of) account(of, status.agent);
+  else if (status.mode === "waiting") waiting();
+  panel.hidden = body.childElementCount === 0;
+  place();
+}
+
+// Whether something is the panel's own: a paste or a key there is the
+// page's, and is not sent to the browser.
+function own(target) {
+  return target instanceof Element && target.closest("#panel") !== null;
+}
+
+// ---- The clipboard: the desktop's and the person's own are one, as text.
+//
+// Out: the desktop says when its clipboard changes, and the text is
+// written to the person's. A browser may refuse a write it does not
+// tie to a click or a key; the text is then owed, and written at the
+// person's next click or key.
+//
+// In: a page may not read the person's clipboard when it likes, but a
+// paste hands it over. So the paste keystroke is kept from the desktop
+// until the browser's own paste has brought the text; the text is given
+// to the desktop, and only then is the keystroke sent on. Where the
+// browser does let the page read, the desktop is also told whenever the
+// page is looked at again. And where the page is in a frame of the
+// Diverge viewer, the viewer is asked for the clipboard, and tells it.
+
+const CONTROL = 0xffe3, META = 0xffe7, SUPER = 0xffeb;
+let owed = null;      // copied on the desktop, not yet on the person's clipboard
+let pasting = null;   // a paste keystroke held: { own, timer }
+const swallowed = new Set();  // keys whose release the desktop never hears of
+
+async function out(text) {
+  if (typeof text !== "string") return;
+  try {
+    await navigator.clipboard.writeText(text);
+    owed = null;
+  } catch (error) {
+    owed = text;
+  }
+}
+
+function into(text) {
+  if (rfb && connected && typeof text === "string" && text !== "") rfb.clipboardPasteFrom(text);
+}
+
+// One letter pressed on the desktop with Control. `ours` is whether
+// Control is ours to press: it is unless the person is holding it
+// there already. A Command key held is let go first.
+function press(letter, ours) {
+  if (!rfb || !connected) return;
+  const key = letter.charCodeAt(0);
+  if (ours) {
+    rfb.sendKey(SUPER, null, false);
+    rfb.sendKey(META, null, false);
+    rfb.sendKey(CONTROL, null, true);
+  }
+  rfb.sendKey(key, null, true);
+  rfb.sendKey(key, null, false);
+  if (ours) rfb.sendKey(CONTROL, null, false);
+}
+
+// The held paste goes on, with `text` where the person's clipboard gave any.
+function paste(text) {
+  const ours = pasting ? pasting.own : true;
+  if (pasting) clearTimeout(pasting.timer);
+  pasting = null;
+  into(text);
+  press("v", ours);
+}
+
+// The person's clipboard, read where the browser has granted it, and
+// never asked for.
+async function peek() {
+  try {
+    const allowed = await navigator.permissions.query({ name: "clipboard-read" });
+    if (allowed.state === "granted") into(await navigator.clipboard.readText());
+  } catch (error) {}
+}
+window.addEventListener("focus", peek);
+
+// The window holding the page, asked for the person's clipboard. The
+// Diverge viewer answers; anything else does not, and nothing waits.
+function ask() {
+  if (window.parent !== window) window.parent.postMessage({ diverge: "clipboard?" }, "*");
+}
+window.addEventListener("message", (event) => {
+  if (window.parent === window || event.source !== window.parent) return;
+  const said = event.data;
+  if (said && typeof said === "object" && said.diverge === "clipboard" && typeof said.text === "string") into(said.text);
+});
+window.addEventListener("focus", ask);
+
+window.addEventListener("keydown", (event) => {
+  if (owed !== null) out(owed);
+  if (own(event.target)) return;
+  if (!rfb || !connected || event.altKey) return;
+  const key = (event.key || "").toLowerCase();
+  const control = event.ctrlKey && !event.metaKey;
+  const command = event.metaKey && !event.ctrlKey;
+  if (key === "v" && (control || command)) {
+    // Not prevented: the browser's own paste follows, and brings the text.
+    event.stopImmediatePropagation();
+    swallowed.add(event.code);
+    if (event.repeat || pasting) return;
+    pasting = {
+      own: command,
+      // No paste came: the clipboard is read if it may be, and the
+      // keystroke goes on either way.
+      timer: setTimeout(async () => {
+        let text = "";
+        try { text = await navigator.clipboard.readText(); } catch (error) {}
+        if (pasting) paste(text);
+      }, 300),
+    };
+  } else if (command && (key === "c" || key === "x" || key === "a")) {
+    // Command with C, X or A is Control with it on the desktop.
+    event.stopImmediatePropagation();
+    event.preventDefault();
+    swallowed.add(event.code);
+    if (!event.repeat) press(key, true);
+  }
+}, true);
+
+window.addEventListener("keyup", (event) => {
+  if (swallowed.delete(event.code)) event.stopImmediatePropagation();
+}, true);
+
+window.addEventListener("pointerdown", () => { if (owed !== null) out(owed); }, true);
+
+document.addEventListener("paste", (event) => {
+  if (own(event.target)) return;
+  if (!rfb || !connected) return;
+  event.preventDefault();
+  paste(event.clipboardData ? event.clipboardData.getData("text/plain") : "");
+});
+
+// ---- What the tool says, looked at every so often, and at once after
+// an action.
+
+let looking = null;
+async function look() {
+  clearTimeout(looking);
+  try {
+    const status = await (await fetch("status")).json();
+    if (!rfb) connect();
+    const text = say(status);
+    note.textContent = text; note.hidden = text === "";
+    const used = megabytes(status.memory && status.memory.used), peak = megabytes(status.memory && status.memory.peak), limit = megabytes(status.memory && status.memory.limit);
+    memory.textContent = used ? `memory ${used}` + (peak ? `, at most ${peak}` : "") + (limit ? `, of ${limit}` : "") : "";
+    draw(status);
+  } catch (error) {
+    note.textContent = "The tool is not answering."; note.hidden = false;
+  }
+  looking = setTimeout(look, 2000);
+}
+look();
+</script>
+</body>
+</html>

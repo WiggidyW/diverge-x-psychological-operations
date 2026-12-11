@@ -12,7 +12,9 @@ use diverge_sdk::shared::permission::agents;
 use crate::arguments::Mills;
 use crate::asks::Asks;
 use crate::decisions::Decisions;
+use crate::desktop::Desktop;
 use crate::gate::{Mode, Pace};
+use crate::oauth::Signing;
 use crate::store::Store;
 use crate::x::client::X;
 
@@ -54,6 +56,15 @@ pub struct State {
     pub kick: Notify,
     /// How often the gate looks, and asks again.
     pub pace: Pace,
+    /// Where the account's sign-in stands.
+    pub signing: Signing,
+    /// The display and the browser the frontend shows.
+    pub desktop: Desktop,
+    /// Set once the agent's browser profile was put back, or was
+    /// found not to be kept.
+    pub profiled: tokio::sync::OnceCell<()>,
+    /// The sum of the browser profile last kept or put back.
+    pub profile: Mutex<Option<String>>,
     /// The daemon's part in a test's requests, where a test plays it.
     #[cfg(test)]
     pub asking: Option<Arc<crate::asks::fake::Fake>>,

@@ -25,11 +25,15 @@ mod cache;
 mod credentials;
 mod daemon;
 mod decisions;
+mod desktop;
+mod frontend;
 mod gate;
 mod gather;
 mod mcp;
 mod money;
+mod oauth;
 mod page;
+mod profile;
 mod psyops;
 mod queue;
 mod rank;
@@ -53,6 +57,13 @@ use crate::state::State;
 /// The image's name, as its MCP server states it. The same as `name`
 /// in `.diverge/DIVERGE.md`.
 const NAME: &str = "x-psychological-operations";
+
+/// Set to `1`, the program is run by hand, under a bare container
+/// engine with no Diverge beside it: it listens beyond the loopback,
+/// and takes its two databases from `X_TOOL_INSTANCE_DATABASE` and
+/// `X_TOOL_IMAGE_DATABASE`. It is for trying the image, and nothing
+/// else.
+pub const BY_HAND: &str = "X_TOOL_BY_HAND";
 
 /// The program: the server, or on `--schema`, the schema.
 fn main() {
@@ -82,7 +93,20 @@ fn schema() {
 /// The server, for the container's life, bound on the loopback: the
 /// proxy is the only thing that dials it, and it is beside it.
 async fn serve() {
-    let state = Arc::new(State::default());
+    let by_hand = std::env::var(BY_HAND).is_ok_and(|value| value == "1");
+    let state = Arc::new(State { store: if by_hand { store::Store::by_hand() } else { store::Store::default() }, ..State::default() });
+    // The desktop waits for a person to look, and X's return for a
+    // sign-in to come back.
+    tokio::spawn(desktop::run(state.clone()));
+    match tokio::net::TcpListener::bind(("127.0.0.1", oauth::PORT)).await {
+        Ok(returning) => {
+            let served = frontend::returning().with_state(state.clone());
+            tokio::spawn(async move { axum::serve(returning, served).await });
+        }
+        Err(error) => {
+            let _ = writeln!(std::io::stderr(), "X's return cannot be listened for on port {}, so no account can be signed in: {error}", oauth::PORT);
+        }
+    }
     // No MCP session ends for being idle, and none for being slow to
     // begin. rmcp's defaults end a session after five minutes in which
     // neither side sent anything, and one that is not initialized in
@@ -94,8 +118,10 @@ async fn serve() {
     sessions.session_config.init_timeout = None;
     let served = state.clone();
     let mcp = StreamableHttpService::new(move || Ok(mcp::Server(served.clone())), Arc::new(sessions), StreamableHttpServerConfig::default());
-    let app = axum::Router::new().route("/register", axum::routing::post(register::register)).nest_service("/mcp", mcp).with_state(state);
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", diverge_sdk::container_proxy::inside::port())).await.expect("the port could not be bound");
+    let app = axum::Router::new().route("/register", axum::routing::post(register::register)).nest_service("/mcp", mcp).merge(frontend::routes()).with_state(state);
+    // Run by hand, there is no proxy beside the program to reach it by.
+    let address = if by_hand { "0.0.0.0" } else { "127.0.0.1" };
+    let listener = tokio::net::TcpListener::bind((address, diverge_sdk::container_proxy::inside::port())).await.expect("the port could not be bound");
     axum::serve(listener, app).await.expect("the server stopped unexpectedly");
 }
 
@@ -119,6 +145,8 @@ mod tests {
         // Each agent has a tool of its own, and so an X account of its
         // own; and it runs only while something is asked of it.
         assert_eq!((document["scope"].clone(), document["mode"].clone()), (serde_json::json!("instance"), serde_json::json!("lazy")));
-        assert_eq!(document["memory"], 268_435_456u64);
+        // It has a frontend: the browser a person sets it up in.
+        assert_eq!(document["frontend"], true);
+        assert_eq!(document["memory"], 1_073_741_824u64);
     }
 }
