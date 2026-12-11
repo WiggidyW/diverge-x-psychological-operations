@@ -121,6 +121,337 @@
 
 # X-Psychological-Operations
 
-The tool an agent reads and writes on X with, and ranks posts with.
-Source:
+The tool an agent reads and writes on X with, and gathers and ranks
+posts with. Source:
 [github.com/WiggidyW/diverge-x-psychological-operations](https://github.com/WiggidyW/diverge-x-psychological-operations).
+It is not X's, and X does not endorse it.
+
+An agent's tool is one X account. Through it the agent reads X and
+writes to it, within a quota of dollars, and makes **psyops**:
+pipelines that gather posts, have another agent rank them, and put
+what passes in the agent's queue.
+
+**This is the tool without its frontend.** Nothing here registers an
+X App or signs an account in, so until something else writes
+[its credentials](#credentials), every tool that calls X answers that
+X is not set up.
+
+Each agent has a tool of its own. The image's `scope` is `instance`,
+and its `mode` is `lazy`: it runs while a call is in progress, and a
+psyop's run is one call.
+
+## Adding it to your agents
+
+It is a dependency tool. An agent's image declares it:
+
+```json
+{
+  "image": { "digest": "sha256:…", "references": [{ "registry": "registry.diverge.network", "name": "ronald/x-psychological-operations" }] },
+  "extra_memory": 0,
+  "extra_disk": 0,
+  "arguments": { "rankers": { "any_tags": ["ranker"] }, "quota_usd": 2.5 }
+}
+```
+
+- **`rankers`** is which agents a psyop's stage may ask to rank: a
+  reach over the daemon's agents, as a grant's `within` states one.
+  `"any"`, `{"agents": [{"template": …, "index": …}]}`, or tags.
+- **`quota_usd`** is the most the agent may spend at X in any 24
+  hours, in US dollars. It is required, and more than 0.
+- **It is an agent's, and nothing else.** A standalone tool of this
+  image does not start, and neither does one declared with the scope
+  `template`.
+- **Permissions:** it asks for what it needs itself.
+
+## Credentials
+
+The tool reads two things, and writes neither.
+
+| What | Where | Columns |
+|---|---|---|
+| The X App | the image's database, table `x_app`: the newest row | `client_id`, `client_secret`, `saved_at` |
+| The account | the instance's database, table `x_account`: its one row | `user_id`, `handle`, `access_token`, `refresh_token`, `expires_at`, `scope`, `saved_at` |
+
+- **The tool makes both tables**, so whatever fills them finds them.
+- **The X App is every tool's of the image** on the daemon. The
+  account is this agent's alone.
+- **A token within 30 seconds of its end is renewed** before a call,
+  with the X App's credentials, and what X answers is written back.
+  That is the one thing the tool writes of them.
+- **A token X will not renew** leaves everything as it was, and every
+  call says the account must be signed in again.
+- **A new release of the image begins with both databases empty.**
+  The daemon keeps an image's database for its digest, and an agent's
+  tool's for a template made of that digest.
+
+## Tools
+
+### Using X
+
+| tool | what it does | X charges |
+|---|---|---|
+| `get_me` | the account this agent is | 0.010 |
+| `get_post` | one post | 0.005, and 0.010 for its author |
+| `list_replies` | the direct replies to a post, of the last seven days | 0.005 a post of the conversation, 0.010 an author |
+| `search_posts` | X's recent search | 0.005 a post, 0.010 an author |
+| `list_mentions` | the posts that mention the account | 0.005 a post, 0.010 an author |
+| `list_timeline` | the account's home timeline | 0.005 a post, 0.010 an author |
+| `get_user` | a user, by its handle | 0.010 |
+| `list_following` | whom a user follows | 0.010 a user |
+| `list_followers` | who follows a user | 0.010 a user |
+| `list_bookmarks` | the account's bookmarks | 0.005 a post, 0.010 an author |
+| `open_attachment` | a picture or a video of a post, to look at | what `get_post` does |
+| `create_post` | posts | 0.015, or 0.200 with a link |
+| `reply_to_post` | replies to a post, once | 0.015, or 0.200 with a link |
+| `quote_post` | quotes a post, once | 0.015, or 0.200 with a link |
+| `like_post` | likes a post, once | 0.015 |
+| `repost_post` | reposts a post, once | 0.015 |
+| `bookmark_post` | bookmarks a post | 0.005 |
+| `follow_user` | follows a user, once | 0.015 |
+| `unfollow_user` | unfollows a user | 0.010 |
+
+### Everything else
+
+| tool | what it does |
+|---|---|
+| `get_status` | whether X is set up, what was spent, what is left, how many posts are queued |
+| `read_queue` | the posts in the queue |
+| `mark_handled` | removes posts from the queue |
+| `set_psyop` | makes a psyop, or replaces one |
+| `get_psyop` | a psyop, and how it last ran |
+| `list_psyops` | the psyops |
+| `remove_psyop` | removes a psyop |
+| `run_psyop` | runs a psyop, and answers when the run has ended |
+| `list_rankers` | the agents a stage may ask |
+
+None of these calls X, save `run_psyop`, whose gathering is paid for
+as any read is.
+
+## Reading
+
+```json
+{ "post_id": "1894512345678901234", "max_age_seconds": 60 }
+```
+
+```json
+{ "id": "1894512345678901234", "author": "vitalikbuterin", "author_name": "vitalik.eth", "text": "…", "created_at": "2026-12-11T09:12:00Z",
+  "likes": 5210, "reposts": 410, "replies": 388, "quotes": 61, "views": 901222,
+  "media": [{ "type": "photo", "url": "https://pbs.twimg.com/media/….jpg" }],
+  "in_reply_to": "1894500000000000000",
+  "cost": 0.015, "left": 2.485, "cached": false, "fetched": "2026-12-11T20:15:02Z" }
+```
+
+- **Every read states `cost` and `left`**, in US dollars, and
+  `cached` and `fetched`.
+- **`max_age_seconds`** is how old an answer from the cache may be:
+  900 where absent, 86400 at most, and `0` always asks X.
+- **A list** takes `count`, 20 where absent and 100 at most, and
+  answers `next` where there is a page after, which `after` asks for.
+  X gives no way back. `count` is 10 at least for `search_posts` and
+  `list_replies`, and 5 at least for `list_mentions`, which are the
+  fewest X gives a page of.
+- **A handle** is given with or without its `@`.
+- **`open_attachment`** answers content: a text block that says of
+  it, then the picture or the video. Only an address the post itself
+  has is fetched.
+- **X saying to wait** is an error that says until when.
+
+## The cache
+
+Every read of X's API is kept, as the whole of what X answered, in
+the image's database. So every tool of the image shares it: what one
+agent's tool read is what another's is answered, for the same call,
+and it costs neither anything.
+
+- **An entry is what X answered one address.** Every call of one
+  endpoint asks the same fields, so a psyop's read and a tool's are
+  one entry.
+- **`get_me` is kept for each account apart.** A timeline, mentions
+  and bookmarks are apart already: the account's id is in their
+  address.
+- **Not kept:** an answer with nothing in it, an answer that is a
+  failure, an answer over 1 MiB, and an answer that holds a post of a
+  protected account.
+- **Pictures and videos are not kept.**
+- **It is cleaned when it is written to**, which is the only time it
+  grows: every entry older than 24 hours is deleted, and then the
+  oldest, until what is kept is 256 MiB at most.
+
+## Money
+
+X sells its API by use, and states no cost in its answers. The tool
+counts what each call costs, by X's price list as X's pricing page
+stated it on 2026-12-11.
+
+- **A read is charged for each post and each user X gives back**, a
+  post's author among them, and not for the call.
+- **X charges an X App for one post or user once in a UTC day.** The
+  image's database keeps which it charged for today, so one that was
+  paid for costs nothing again that day, to any tool of the image.
+- **A read answered from the cache costs nothing.**
+- **A write is charged its price once, when X takes it.** One X
+  refuses costs nothing.
+- **The quota is over the last 24 hours**, at every moment: what was
+  spent leaves it 24 hours after it was spent.
+- **A call is refused where what is left would not cover the most it
+  could cost**: of a list, `count` posts and as many authors.
+- **Prices are in the image.** When X changes them, the image is
+  released again.
+
+## Writing
+
+- **The agent writes freely, up to its quota.** Nothing waits for
+  anyone.
+- **A thing is done to a post once**: one like, one reply, and one
+  quote or repost, of which either excludes the other. A user is
+  followed once, until it is unfollowed. A repeat is refused before
+  anything is spent.
+- **Text is 1 to 280 characters.** One that holds a link, which is
+  anything X would make one of, costs what X charges a post "with a
+  URL".
+- **A write X refuses is an error**, with X's reason.
+
+## Psyops
+
+```json
+{ "name": "eth replies", "psyop": {
+  "sources": [
+    { "type": "search", "query": "from:vitalikbuterin -is:retweet", "max_posts": 100, "priority": 10 },
+    { "type": "mentions", "max_posts": 50, "filter": { "min_likes": 2 } }
+  ],
+  "sort": "newest",
+  "stages": [
+    { "type": "rate", "agent": { "name": "judge" }, "instructions": "How much does this post invite a thoughtful reply about protocol design?",
+      "levels": ["Not at all", "A little", "Clearly", "Strongly"], "output_threshold": 0.5 },
+    { "type": "rank", "agent": { "name": "judge" }, "instructions": "Which of these posts is most worth replying to today?",
+      "pool": 10, "rounds": 3, "output_top": { "type": "fixed", "value": 5 } }
+  ],
+  "message": "Worth a reply."
+} }
+```
+
+### Sources
+
+- **`search`**, with its `query`; **`timeline`**; **`mentions`**. A
+  psyop has 1 to 10.
+- **`max_posts`** is how many a source reads at most: 100 where
+  absent, 500 at most.
+- **`filter`** keeps the posts that pass every member it gives:
+  `min_likes`, `max_likes`, and the same of `reposts`, `replies` and
+  `views`, and `min_age_seconds`, `max_age_seconds`.
+- **`priority`** orders the sources: posts of a lower number come
+  first, and those of a source with none come last. Within one
+  priority, `sort` orders them: `newest`, `oldest`, `likes`,
+  `reposts` or `replies`.
+- **A post is taken once**, and never one the psyop delivered before.
+
+### Stages
+
+A stage scores every post it is given, from 0 to 1, and keeps those
+that pass. A psyop has 5 at most, and with none, everything it gathers
+passes.
+
+| `type` | asks its agent | a post's score |
+|---|---|---|
+| `bare` | nothing | 1 |
+| `rate` | of each post, which of `levels` it is | 0 at the first level, 1 at the last |
+| `rank` | of each pool of posts, which one | how it was chosen among its pools |
+
+- **`agent`** is one `list_rankers` answers, as `{"name": …}` or
+  `{"template": …, "index": …}`. A stage that names another is refused
+  when the psyop is set.
+- **A stage asks with a structured decision**: the daemon's own,
+  which an agent answers with numbers. The agent's image must answer
+  them. Objective-Superintelligence and Python-Agent do; the model
+  loops `cc`, `codex`, `openrouter`, `lone` and `hermes` do not.
+- **`rate`** takes `levels`, 2 to 20, from the least to the most, and
+  `batch`, how many posts one decision asks of: 20 where absent.
+- **`rank`** takes `pool`, how many posts are chosen among at once, 10
+  where absent, and `rounds`, 3 where absent. With no more posts than
+  a pool holds, a post's score is the probability it was given. With
+  more, the first round pools the posts as they came, and each later
+  one sorts them by their score so far and pools neighbours; a post's
+  score is the mean of its rounds.
+- **`author`**, **`metrics`** and **`images`** have the agent told
+  who wrote a post, its counts, and shown its pictures.
+- **`output_threshold`** keeps posts at or above a score, and
+  **`output_top`** then keeps the best few:
+  `{"type": "fixed", "value": 5}`, or `{"type": "fraction", "value":
+  0.2}`, which rounds up.
+
+### Running
+
+```json
+{ "ended": "delivered", "gathered": 142, "passed": [31, 5], "queued": 5, "cost": 0.87, "name": "eth replies", "in_queue": 12 }
+```
+
+- **A psyop runs when the agent runs it**, with `run_psyop`, and at
+  no other time. To run one later, or again and again, or without
+  waiting, have
+  [Background](https://github.com/divergenetwork/Background) call
+  `run_psyop`.
+- **The call is the run.** It answers when the run has ended, and
+  takes as long as the run takes.
+- **No time is set on the agent that ranks.** The tool watches that
+  agent's log from its decision to the decision's response, and the
+  watch ends when the agent's run does.
+- **Gathering ends where the quota would not cover the next page.**
+  The run goes on with what it has, and `gathering_stopped` says why.
+- **Where X says to wait, gathering waits.**
+- **A run that fails says at which stage and why.** What that stage
+  was given is kept, and the next run begins there, gathering nothing
+  again.
+- **One run of a psyop at a time.**
+
+## The queue
+
+- **What passes the last stage is put in the queue**: each post with
+  its `score`, the `psyop`, and the psyop's `message`.
+- **A post is in the queue once**, in the place it first came.
+- **`read_queue` removes nothing.** `mark_handled` removes what the
+  agent names, all of it or none.
+
+## What it keeps
+
+| Where | What |
+|---|---|
+| The image's database | the X App, the cache, and which posts and users X charged the App for today |
+| The instance's database | the account and its tokens, what was spent in the last 24 hours, what was done to which post and user, the psyops and how each last ran, what a failed stage was given, what each psyop delivered, and the queue |
+
+What was done to which post, and what each psyop delivered, are kept
+without end: each is an id a row, and the second goes with its psyop.
+
+## What it needs
+
+256 MiB of memory and 1 GiB of disk, and outbound HTTPS to
+`api.x.com` and to X's media hosts.
+
+Of the daemon, one grant, over the agents `rankers` reaches:
+
+```json
+{ "agents": { "actions": ["message", "list"], "within": { "any_tags": ["ranker"] } } }
+```
+
+`message` is how a stage puts a structured decision to its agent.
+`list` is how `list_rankers` answers, and how a stage's agent is
+checked. The tool sends its own agent no message.
+
+## Not verified
+
+The tool's tests play X's part with a server of their own and the
+daemon's with a fake, and use a real Postgres. Nothing here has been
+run against X, against a daemon, or as a built image.
+
+Taken from X's documents or from the old plugin's code, and not
+observed:
+
+- which scopes X needs for each call, the fewest and the most each
+  list gives, and the words of X's refusals;
+- what X charges for a like, a repost, a follow and an unfollow: its
+  price list names none, and this takes the first three to be its
+  "User Interaction: Create" and the last its "Interaction: Delete";
+- whether X charges for the author that comes beside a post, which
+  this counts;
+- what makes a post one "with a URL";
+- that X charges for one post or user once in a UTC day, as its page
+  says.
