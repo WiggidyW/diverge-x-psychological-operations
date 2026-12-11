@@ -23,9 +23,12 @@ structured decision, and put what passes in the agent's queue.
   minutes unless a call says otherwise and a day at most.
 - **Every call says what it cost**, by X's price list, and what is
   left of the quota.
-- **It has no frontend yet.** Nothing here registers an X App or
-  signs an account in; the tool reads both from its databases, and
-  says X is not set up until something has written them.
+- **Its frontend is a browser**, in the tool's container, with a
+  panel of steps over it: a person registers the X App there, once
+  for every agent, and signs each agent's account in. The tool asks
+  for both until they are done. After that the frontend is X, signed
+  in as the agent's account.
+- **The browser runs only while a person has the frontend open.**
 
 The [document](x-psychological-operations/.diverge/DIVERGE.md) says
 the rest.

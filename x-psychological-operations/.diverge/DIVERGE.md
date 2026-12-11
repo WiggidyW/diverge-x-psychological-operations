@@ -489,14 +489,16 @@ writes to it, within a quota of dollars, and makes **psyops**:
 pipelines that gather posts, have another agent rank them, and put
 what passes in the agent's queue.
 
-**This is the tool without its frontend.** Nothing here registers an
-X App or signs an account in, so until something else writes
-[its credentials](#credentials), every tool that calls X answers that
-X is not set up.
+**A person sets it up in [its frontend](#the-frontend)**, which is a
+browser: they register an X App there, once for every agent's tool on
+the daemon, and sign each agent's account in. Until that is done, the
+tool asks for it, and every tool that calls X answers that X is not
+set up.
 
 Each agent has a tool of its own. The image's `scope` is `instance`,
-and its `mode` is `lazy`: it runs while a call is in progress, and a
-psyop's run is one call.
+and its `mode` is `lazy`: it runs while a call is in progress, while
+a person has its frontend open, and while it asks a person for
+something.
 
 ## Adding it to your agents
 
@@ -507,7 +509,11 @@ It is a dependency tool. An agent's image declares it:
   "image": { "digest": "sha256:…", "references": [{ "registry": "registry.diverge.network", "name": "ronald/x-psychological-operations" }] },
   "extra_memory": 0,
   "extra_disk": 0,
-  "arguments": { "rankers": { "any_tags": ["ranker"] }, "quota_usd": 2.5 }
+  "arguments": {
+    "rankers": { "any_tags": ["ranker"] },
+    "quota_usd": 2.5,
+    "requests": [{ "accounts": { "actions": ["request"], "within": "any" } }]
+  }
 }
 ```
 
@@ -516,28 +522,110 @@ It is a dependency tool. An agent's image declares it:
   `"any"`, `{"agents": [{"template": …, "index": …}]}`, or tags.
 - **`quota_usd`** is the most the agent may spend at X in any 24
   hours, in US dollars. It is required, and more than 0.
+- **`requests`** is whom the tool may ask to set it up: a list, each
+  one kind and how far into it the tool reaches, as the daemon's own
+  grant states it. `accounts`, `agents`, `standalone_tools` or
+  `dependency_tools`, with `"actions": ["request"]` and a `within`.
+  It is required. With an empty list nobody is asked, and a person
+  has to know to open the frontend.
 - **It is an agent's, and nothing else.** A standalone tool of this
   image does not start, and neither does one declared with the scope
   `template`.
 - **Permissions:** it asks for what it needs itself.
 
+## The frontend
+
+The frontend is a browser, in the tool's container, shown in the
+page, with a panel over it that says what a person is to do. What the
+browser is at is the tool's mode:
+
+| Mode | When | The browser | Ends when |
+|---|---|---|---|
+| **X App** | the image has no X App, and this tool is the one asking for it | X's developer console, in a profile of its own | the person pastes the Client ID and the Client Secret, and clicks Done |
+| **Account** | there is an X App, and this agent has no account, or its sign-in lapsed | x.com, in the agent's profile | the person has approved the app, and clicks Done |
+| **Idle** | neither is needed | x.com's home, in the agent's profile | never |
+
+Idle, there is no panel: the frontend is X, signed in as the agent's
+account, for a person to use as they like.
+
+### What a person does
+
+- **Nothing a person does is detected.** The panel lists the steps,
+  offers what is pasted into X with copy buttons, takes what X gives
+  back in two fields, and the person says when they are done. It is
+  drawn over the browser, and is dragged by its title.
+- **To register the X App**, the person signs in to X's developer
+  console, creates an app there, sets it to read and write as a web
+  app with the tool's callback address, and pastes the Client ID and
+  the Client Secret X then shows. Nothing else of the app is asked
+  for.
+- **To sign an account in**, the person signs in to x.com as the
+  account the agent is to be, clicks Approve the app, and approves it
+  on X's page. X sends the browser back to the tool itself, which is
+  in the same container: nothing is pasted. The panel then names the
+  account X approved, and the person clicks Done, or Not this
+  account.
+- **The developer account need not be an agent's account.** The
+  console is opened in a profile of its own, which is thrown away
+  once the app is saved.
+- **The tool asks X for what its calls need**: to read and write
+  posts, to read users, to read and write likes, follows and
+  bookmarks, and to renew its token. No direct messages.
+
+### How a person is asked
+
+While the tool lacks its X App or its account, a request stands, made
+of whoever the template's `requests` reach: one sentence, and a link
+to this frontend.
+
+- **One tool of the image asks for the X App.** A tool that finds no
+  X App tries a lock every tool of the image contends for, in the
+  image's database. The one that holds it looks again, and only then
+  asks. The others wait, and say so in their frontends, and go on by
+  themselves once an app is saved.
+- **The account is asked for only once there is an X App.**
+- **A request that someone answers is made again 3 seconds later**,
+  while what it asks for is still missing: an answer is not the thing
+  done. One the daemon would not take is made again after 30.
+- **It is withdrawn the moment what it asks for is saved.**
+- **An account X will not renew the token of is asked for again.**
+
+### The browser
+
+- **Nothing runs while nobody looks.** The display, the window
+  manager and the browser start when a person opens the frontend, and
+  stop 30 seconds after the last one leaves. A browser is nearly all
+  the memory this tool can hold, and holds it only then.
+- **It is Chromium**, on a virtual display the page shows with noVNC.
+  The person's clipboard and the browser's are one, as text.
+- **The agent's sign-in at x.com is kept.** When the browser has
+  ended, the agent's profile is packed, without its caches, into the
+  instance's database, and put back before the browser next starts.
+- **A browser, a window manager or a display that ends while someone
+  looks is started again.**
+- **The page states the memory the container holds**, at its lower
+  left, as the kernel accounts it.
+- **Whoever may open the frontend may act as the agent's account.**
+  That is the daemon's `frontend` grant over this tool, and the tool
+  asks nothing more.
+
 ## Credentials
 
-The tool reads two things, and writes neither.
+The tool reads two things, which the frontend writes.
 
 | What | Where | Columns |
 |---|---|---|
 | The X App | the image's database, table `x_app`: the newest row | `client_id`, `client_secret`, `saved_at` |
 | The account | the instance's database, table `x_account`: its one row | `user_id`, `handle`, `access_token`, `refresh_token`, `expires_at`, `scope`, `saved_at` |
 
-- **The tool makes both tables**, so whatever fills them finds them.
+- **The frontend saves each** when a person clicks Done.
 - **The X App is every tool's of the image** on the daemon. The
   account is this agent's alone.
 - **A token within 30 seconds of its end is renewed** before a call,
   with the X App's credentials, and what X answers is written back.
-  That is the one thing the tool writes of them.
-- **A token X will not renew** leaves everything as it was, and every
-  call says the account must be signed in again.
+- **A token X will not renew** marks the account as lapsed. Every
+  call then says it must be signed in again, and a person is asked
+  to.
 - **A new release of the image begins with both databases empty.**
   The daemon keeps an image's database for its digest, and an agent's
   tool's for a template made of that digest.
@@ -553,8 +641,8 @@ and does not fill.
 | The posts a person scrolled past in For You | the instance's database, table `for_you` | `post_id`, `seen` |
 
 - **Whatever shows the person X writes it**: a row for each post that
-  went by, with its id. That is the frontend's work, and is not
-  built.
+  went by, with its id. The frontend's browser is to, and does not
+  yet.
 - **A psyop's `for_you` source takes them**: see
   [sources](#sources).
 - **`get_status` answers how many wait**, as `for_you`.
@@ -803,24 +891,37 @@ without end: each is an id a row, and the second goes with its psyop.
 
 ## What it needs
 
-256 MiB of memory and 1 GiB of disk, and outbound HTTPS to
-`api.x.com` and to X's media hosts.
+1 GiB of memory and 1 GiB of disk, and outbound HTTPS to X. Nearly
+all of the memory is the browser's, and is held only while a person
+has the frontend open.
 
-Of the daemon, one grant, over the agents `rankers` reaches:
+Of the daemon, one grant over the agents `rankers` reaches, and one
+for each of `requests`:
 
 ```json
 { "agents": { "actions": ["message", "list"], "within": { "any_tags": ["ranker"] } } }
+{ "accounts": { "actions": ["request"], "within": "any" } }
 ```
 
 `message` is how a stage puts a structured decision to its agent.
 `list` is how `list_rankers` answers, and how a stage's agent is
-checked. The tool sends its own agent no message.
+checked. `request` is how a person is asked to set the tool up. The
+tool sends its own agent no message.
 
 ## Not verified
 
 The tool's tests play X's part with a server of their own and the
 daemon's with a fake, and use a real Postgres. Nothing here has been
-run against X, against a daemon, or as a built image.
+run against X or against a daemon.
+
+Of the frontend, not observed:
+
+- registering an X App and signing an account in, which are a
+  person's to do at X: the steps the panel gives are those the old
+  plugin's code took a person through, and X's console may have
+  changed since;
+- that the lock every tool of the image contends for holds through
+  the daemon's Postgres proxy.
 
 Taken from X's documents or from the old plugin's code, and not
 observed:
