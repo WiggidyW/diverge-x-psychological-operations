@@ -1,4 +1,5 @@
-# X-Psychological-Operations' image: a musl binary on Alpine, and nothing else.
+# X-Psychological-Operations' image: a musl binary on Alpine, and the
+# desktop its frontend shows.
 #
 # The container proxy is NOT in this image. The provider puts it beside
 # the program at run time.
@@ -30,6 +31,27 @@ RUN cargo build --release --locked -p x-psychological-operations
 
 # alpine:latest, by digest.
 FROM docker.io/library/alpine@sha256:28bd5fe8b56d1bd048e5babf5b10710ebe0bae67db86916198a6eec434943f8b
+
+# The frontend's desktop, which runs only while a person looks:
+#
+#   tigervnc          `Xvnc`, the display
+#   openbox           the window manager
+#   chromium          the browser
+#   novnc             the web client the page shows the display with
+#   font-noto*        what X's pages are written in, emoji and CJK too
+#   tar               GNU tar, which the browser's profile is packed with
+#
+# No websockify and no session bus: the program bridges the display's
+# connection itself, and the browser needs no bus.
+RUN apk add --no-cache tigervnc openbox chromium novnc font-noto font-noto-emoji font-noto-cjk tar
+
+# The browser's window is opened maximized and with no frame, so it
+# fills the display and follows it when the page resizes it. A window
+# X opens beside it keeps its frame, to be moved and closed by.
+RUN mkdir -p /root/.config/openbox     && sed 's|^<applications>$|<applications>
+  <application type="normal"><decor>no</decor><maximized>yes</maximized></application>|'         /etc/xdg/openbox/rc.xml > /root/.config/openbox/rc.xml     && grep -q '<maximized>yes</maximized>' /root/.config/openbox/rc.xml
+
+ENV HOME=/root
 
 COPY --from=build /build/target/release/x-psychological-operations /usr/local/bin/x-psychological-operations
 
