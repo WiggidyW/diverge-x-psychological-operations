@@ -7,7 +7,11 @@
 //!    manager and the browser are started when a person opens the
 //!    frontend, and stopped [`GRACE`] after the last one leaves. A
 //!    browser is most of what this tool could ever hold in memory, and
-//!    is held only while it is looked at.
+//!    is held only while it is looked at. **And nothing runs while
+//!    there is nothing to show**: a tool that waits for another to
+//!    register the X App has no browser, since a person has nothing
+//!    to do in one, and X's sign-in page there would only ask them to
+//!    sign in before it is time.
 //! 2. **The display is `Xvnc`**, display [`DISPLAY`], serving VNC on
 //!    the loopback at [`VNC_PORT`] with no password: the frontend is
 //!    the only way to it, and the daemon's `frontend` grant is its
@@ -97,12 +101,14 @@ pub struct Shown {
     pub address: &'static str,
 }
 
-/// What the browser shows in a mode: rule 4.
-pub fn shown(mode: Mode) -> Shown {
+/// What the browser shows in a mode, where it shows anything: rules
+/// 1 and 4.
+pub fn shown(mode: Mode) -> Option<Shown> {
     match mode {
-        Mode::XApp => Shown { profile: CONSOLE_PROFILE, address: CONSOLE },
-        Mode::Account => Shown { profile: PROFILE, address: SIGN_IN },
-        Mode::Starting | Mode::Waiting | Mode::Idle => Shown { profile: PROFILE, address: HOME },
+        Mode::XApp => Some(Shown { profile: CONSOLE_PROFILE, address: CONSOLE }),
+        Mode::Account => Some(Shown { profile: PROFILE, address: SIGN_IN }),
+        Mode::Idle => Some(Shown { profile: PROFILE, address: HOME }),
+        Mode::Starting | Mode::Waiting => None,
     }
 }
 
@@ -309,8 +315,8 @@ async fn session(state: &State) -> Result<(), String> {
     let mut browser: Option<(Child, Shown)> = None;
     let mut wait = Duration::ZERO;
     let outcome = loop {
-        // Rules 4 and 5.
-        let wanted = shown(*mode.borrow_and_update());
+        // Rules 4 and 5. With nothing to show, everything is stopped: rule 1.
+        let Some(wanted) = shown(*mode.borrow_and_update()) else { break Ok(()) };
         match browser.as_mut() {
             Some((_, current)) if current.profile == wanted.profile => {
                 if current.address != wanted.address {
@@ -368,9 +374,14 @@ async fn session(state: &State) -> Result<(), String> {
 /// when the program starts.
 pub async fn run(state: Shared) {
     let mut viewers = state.desktop.viewers.subscribe();
+    let mut mode = state.mode.subscribe();
     loop {
-        if viewers.wait_for(|viewers| *viewers > 0).await.is_err() {
-            return;
+        // Rule 1: until someone looks, and there is something to show them.
+        while !(*viewers.borrow_and_update() > 0 && shown(*mode.borrow_and_update()).is_some()) {
+            tokio::select! {
+                changed = viewers.changed() => if changed.is_err() { return },
+                changed = mode.changed() => if changed.is_err() { return },
+            }
         }
         match session(&state).await {
             Ok(()) => state.desktop.say(false, "stopped", None),
@@ -398,16 +409,16 @@ mod tests {
     #[test]
     fn the_browser_is_what_the_mode_says() {
         // Rule 4: the console has a profile of its own.
-        assert_eq!(shown(Mode::XApp), Shown { profile: "/root/x-app", address: "https://console.x.com/" });
-        assert_eq!(shown(Mode::Account), Shown { profile: "/root/account", address: "https://x.com/" });
-        for resting in [Mode::Idle, Mode::Waiting, Mode::Starting] {
-            assert_eq!(shown(resting), Shown { profile: "/root/account", address: "https://x.com/home" });
-        }
+        assert_eq!(shown(Mode::XApp), Some(Shown { profile: "/root/x-app", address: "https://console.x.com/" }));
+        assert_eq!(shown(Mode::Account), Some(Shown { profile: "/root/account", address: "https://x.com/" }));
+        assert_eq!(shown(Mode::Idle), Some(Shown { profile: "/root/account", address: "https://x.com/home" }));
+        // Rule 1: a tool that waits, or has not looked yet, shows no browser.
+        assert_eq!((shown(Mode::Waiting), shown(Mode::Starting)), (None, None));
     }
 
     #[test]
     fn the_browser_is_started_with_its_profile_its_address_and_its_control_port() {
-        let arguments = started_with(&shown(Mode::XApp));
+        let arguments = started_with(&shown(Mode::XApp).expect("a browser"));
         assert_eq!(arguments.last().map(String::as_str), Some("https://console.x.com/"));
         assert!(arguments.iter().any(|argument| argument.starts_with("--disable-features=") && argument.contains("AudioServiceOutOfProcess") && argument.contains("WebUIOmniboxPopup")));
         for needed in ["--no-sandbox", "--user-data-dir=/root/x-app", "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=9222", "--password-store=basic", "--disable-gpu"] {
@@ -415,7 +426,7 @@ mod tests {
         }
         // Site isolation is not turned off, and neither is the compiler X's pages need.
         assert!(!arguments.iter().any(|argument| argument.contains("site-per-process") || argument.contains("IsolateOrigins") || argument.contains("site-isolation") || argument.contains("lite-mode") || argument.contains("jitless")));
-        assert!(started_with(&shown(Mode::Idle)).contains(&"--user-data-dir=/root/account".to_string()));
+        assert!(started_with(&shown(Mode::Idle).expect("a browser")).contains(&"--user-data-dir=/root/account".to_string()));
     }
 
     #[test]

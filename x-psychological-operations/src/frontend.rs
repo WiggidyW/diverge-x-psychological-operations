@@ -153,8 +153,13 @@ async fn socket(State(state): State<Shared>, upgrade: WebSocketUpgrade) -> Respo
     upgrade.protocols(["binary"]).on_upgrade(move |socket| bridge(state, socket))
 }
 
-/// One page's connection to the display: rule 5.
+/// One page's connection to the display: rule 5. Where the tool has
+/// no browser to show, there is no display to connect to, and the
+/// connection is ended at once.
 async fn bridge(state: Shared, socket: WebSocket) {
+    if desktop::shown(*state.mode.borrow()).is_none() {
+        return;
+    }
     let _viewer = Viewer::came(&state.desktop);
     // The display is started by this person's coming, and takes a moment.
     let mut display = None;

@@ -486,7 +486,8 @@ image's document states it in full. In short:
   withdrawn when the thing is saved.
 - **The X App is asked for by one tool of the image.** A tool that
   finds none takes a Postgres advisory lock in the image's database,
-  looks again, and only then asks. The others wait.
+  looks again, and only then asks. The others wait, and show no
+  browser while they do: only a note that another tool is asking.
 - **Nothing a person does is detected.** The panel says what to do,
   offers what is pasted into X, takes the Client ID and the Client
   Secret back, and the person clicks Done. The old plugin read X's

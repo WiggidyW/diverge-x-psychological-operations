@@ -72,8 +72,15 @@ function connect() {
   rfb.addEventListener("disconnect", () => { connected = false; rfb = null; });
 }
 
+// Whether the tool has a browser to show: it has none while it waits
+// for another agent's tool to register the X App.
+function shows(status) {
+  return status.mode === "x_app" || status.mode === "account" || status.mode === "idle";
+}
+
 function say(status) {
   const desktop = status.desktop || {};
+  if (!shows(status)) return "";
   if (desktop.browser === "failed") return "The browser failed: " + (desktop.detail || "no reason given");
   if (desktop.browser === "restarting") return desktop.detail || "The browser is being started again.";
   if (connected && desktop.browser === "running") return "";
@@ -222,7 +229,8 @@ function account(of, agent) {
 
 function waiting() {
   title.textContent = "The X App is being registered";
-  body.append(make("p", "Another agent's tool on this daemon is asking for the X App, which all of them share. Open that one to register it. This one goes on by itself once it is saved."));
+  body.append(make("p", "Another agent's tool on this daemon is asking for the X App, which all of them share. Open that one's frontend to register it."));
+  body.append(make("p", "There is nothing to do here until then, so no browser is shown. This page goes on by itself once the app is saved, and asks you to sign this agent in."));
 }
 
 let drawn = "";
@@ -378,7 +386,8 @@ async function look() {
   clearTimeout(looking);
   try {
     const status = await (await fetch("status")).json();
-    if (!rfb) connect();
+    if (shows(status)) { if (!rfb) connect(); }
+    else if (rfb) rfb.disconnect();
     const text = say(status);
     note.textContent = text; note.hidden = text === "";
     const used = megabytes(status.memory && status.memory.used), peak = megabytes(status.memory && status.memory.peak), limit = megabytes(status.memory && status.memory.limit);

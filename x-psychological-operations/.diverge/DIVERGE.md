@@ -548,6 +548,13 @@ browser is at is the tool's mode:
 Idle, there is no panel: the frontend is X, signed in as the agent's
 account, for a person to use as they like.
 
+A tool that finds no X App while another agent's tool is the one
+asking for it is in none of these. Its frontend shows no browser,
+only a note that says so, and nothing is started for it: there is
+nothing for a person to do there, and X's sign-in page would only ask
+them to sign in before it is time. It goes on to **Account** by
+itself once the app is saved.
+
 ### What a person does
 
 - **Nothing a person does is detected.** The panel lists the steps,
