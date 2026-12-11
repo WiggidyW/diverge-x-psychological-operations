@@ -13,6 +13,10 @@
 //! 4. **A write is charged its price once, when X takes it.** One X
 //!    refuses costs nothing, is said with X's reason, and is not kept
 //!    as done.
+//! 7. **A reply or a quote X refuses for the conversation's sake is
+//!    kept for a person to post**, and is done: see
+//!    [`deliver`](crate::deliver). The call answers that it is
+//!    queued, and costs nothing.
 //! 5. **A write the quota does not cover is refused**, and X is not
 //!    asked.
 //! 6. **Text is 1 to [`TEXT`] characters.** A text that holds a link
@@ -96,7 +100,7 @@ async fn keep(instance: &PgPool, action: &str, target: &str, now: DateTime<Utc>)
 }
 
 /// Forget that `action` was done to `target`.
-async fn forget(instance: &PgPool, action: &str, target: &str) -> Result<(), String> {
+pub async fn forget(instance: &PgPool, action: &str, target: &str) -> Result<(), String> {
     sqlx::query("delete from x_done where action = $1 and target = $2").bind(action).bind(target).execute(instance).await.map_err(failed)?;
     Ok(())
 }
@@ -110,6 +114,9 @@ struct Write<'a> {
     method: Method,
     path: String,
     body: Option<Value>,
+    /// Whether what X refuses for the conversation's sake is kept as
+    /// done all the same: rule 7.
+    by_hand: bool,
 }
 
 /// Make a write, and answer what X did and what it cost.
@@ -136,7 +143,10 @@ async fn write(state: &State, token: &str, write: Write<'_>, now: DateTime<Utc>)
             Ok((said, write.price))
         }
         Err(refused) => {
-            if let Some((action, target, _)) = &write.once {
+            // Rule 7: what a person is to post stays done.
+            if let Some((action, target, _)) = &write.once
+                && !(write.by_hand && crate::deliver::reason(&refused).is_some())
+            {
                 forget(instance, action, target).await?;
             }
             Err(refused)
@@ -162,9 +172,37 @@ pub async fn post(state: &State, posting: Posting<'_>, text: &str, now: DateTime
     };
     let ready = credentials::ready(state, now).await?;
     let price = if has_link(text) { CREATE_WITH_LINK } else { CREATE };
-    let (said, cost) = write(state, &ready.account.access_token, Write { call, price, once, method: Method::POST, path: "/tweets".to_string(), body: Some(body) }, now).await?;
+    let by_hand = match posting {
+        Posting::New => None,
+        Posting::Reply(id) => Some((crate::deliver::Kind::Reply, id)),
+        Posting::Quote(id) => Some((crate::deliver::Kind::Quote, id)),
+    };
+    let written = write(state, &ready.account.access_token, Write { call, price, once, method: Method::POST, path: "/tweets".to_string(), body: Some(body), by_hand: by_hand.is_some() }, now).await;
     let mut of = Map::new();
-    of.insert("id".to_string(), said.pointer("/data/id").cloned().unwrap_or(Value::Null));
+    let cost = match (written, by_hand) {
+        (Ok((said, cost)), _) => {
+            of.insert("id".to_string(), said.pointer("/data/id").cloned().unwrap_or(Value::Null));
+            cost
+        }
+        // Rule 7.
+        (Err(refused), Some((kind, id))) if crate::deliver::reason(&refused).is_some() => {
+            let why = crate::deliver::reason(&refused).unwrap_or_default();
+            match crate::deliver::put(state, kind, id, text, why, now).await {
+                Ok(place) => {
+                    of.insert("queued".to_string(), json!(true));
+                    of.insert("write_queue_id".to_string(), json!(place));
+                    of.insert("why".to_string(), json!(why));
+                    0
+                }
+                // The queue is full: it is not kept, and so not done.
+                Err(full) => {
+                    forget(state.store.instance(&state.client).await?, kind.action(), id).await?;
+                    return Err(Failure::Broken(full));
+                }
+            }
+        }
+        (Err(refused), _) => return Err(refused),
+    };
     answered(state, of, cost, now).await
 }
 
@@ -178,7 +216,7 @@ pub async fn act(state: &State, act: Act, id: &str, now: DateTime<Utc>) -> Resul
         Act::Repost => ("repost_post", INTERACT, "retweets", Some(("share", id, format!("this account quoted or reposted post {id} already, and does one of them, once"))), "reposted"),
         Act::Bookmark => ("bookmark_post", BOOKMARK, "bookmarks", None, "bookmarked"),
     };
-    let (_, cost) = write(state, &ready.account.access_token, Write { call, price, once, method: Method::POST, path: format!("/users/{me}/{at}"), body: Some(json!({ "tweet_id": id })) }, now).await?;
+    let (_, cost) = write(state, &ready.account.access_token, Write { call, price, once, method: Method::POST, path: format!("/users/{me}/{at}"), body: Some(json!({ "tweet_id": id })), by_hand: false }, now).await?;
     let mut of = Map::new();
     of.insert("post_id".to_string(), json!(id));
     of.insert(did.to_string(), json!(true));
@@ -201,9 +239,9 @@ pub async fn follow(state: &State, given: &str, undo: bool, now: DateTime<Utc>) 
     let Some(user) = model::users(&looked.body).into_iter().next() else { return Err(Failure::Broken(format!("X has no user with the handle `{handle}`"))) };
     let me = encoded(&ready.account.user_id);
     let made = if undo {
-        Write { call, price: UNDO, once: None, method: Method::DELETE, path: format!("/users/{me}/following/{}", encoded(&user.id)), body: None }
+        Write { call, price: UNDO, once: None, method: Method::DELETE, path: format!("/users/{me}/following/{}", encoded(&user.id)), body: None, by_hand: false }
     } else {
-        Write { call, price: INTERACT, once: Some(("follow", &target, format!("this account follows @{handle} already"))), method: Method::POST, path: format!("/users/{me}/following"), body: Some(json!({ "target_user_id": user.id })) }
+        Write { call, price: INTERACT, once: Some(("follow", &target, format!("this account follows @{handle} already"))), method: Method::POST, path: format!("/users/{me}/following"), body: Some(json!({ "target_user_id": user.id })), by_hand: false }
     };
     let (_, cost) = write(state, &ready.account.access_token, made, now).await?;
     if undo {
@@ -275,9 +313,9 @@ mod tests {
             let Some((state, fake)) = faked("write_refused").await else { return };
             seed(&state, true, Some(at(7200))).await;
             // Rule 4.
-            fake.answer(403, json!({ "title": "Forbidden", "detail": "You are not allowed because you are not mentioned." }));
+            fake.answer(403, json!({ "title": "Forbidden", "detail": "You are not allowed to create a Tweet with duplicate content." }));
             let refused = post(&state, Posting::Reply("10"), "hello", at(0)).await.expect_err("refused").to_string();
-            assert_eq!(refused, "X refused, with status 403: Forbidden: You are not allowed because you are not mentioned.");
+            assert_eq!(refused, "X refused, with status 403: Forbidden: You are not allowed to create a Tweet with duplicate content.");
             let instance = state.store.instance(&state.client).await.expect("the database");
             assert_eq!(money::spent(instance, at(0)).await, Ok(0));
             fake.answer(201, json!({ "data": { "id": "901" } }));

@@ -200,6 +200,14 @@ pub struct Listing {
     pub count: Option<u64>,
 }
 
+/// What `remove_from_write_queue` takes.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct Waiting {
+    /// What names the one to withdraw, as `list_write_queue` answers
+    /// it.
+    pub id: u64,
+}
+
 /// What `mark_handled` takes.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -290,8 +298,8 @@ pub fn all() -> Vec<Tool> {
              The post is read as `get_post` reads it, from the cache where it can be. The picture or video is fetched from its address, which X does not charge for, and is not kept. An address that is not one of the post's is refused.",
         ),
         tool::<Text>("create_post", &format!("Post `text` on X as this account, 1 to 280 characters, and answer the post's `id`. Costs 0.015, or 0.200 where `text` holds a link, which is anything X would make one of: an address, or a name with a dot in it, as `example.com`. {WRITES}")),
-        tool::<TextOn>("reply_to_post", &format!("Reply to a post with `text`, 1 to 280 characters, and answer the reply's `id`. A post is replied to once: a second reply is refused, and costs nothing. Costs 0.015, or 0.200 where `text` holds a link. {WRITES}")),
-        tool::<TextOn>("quote_post", &format!("Quote a post with `text`, 1 to 280 characters, and answer the quote's `id`. A post is quoted or reposted once, and not both: another is refused, and costs nothing. Costs 0.015, or 0.200 where `text` holds a link. {WRITES}")),
+        tool::<TextOn>("reply_to_post", &format!("Reply to a post with `text`, 1 to 280 characters, and answer the reply's `id`. A post is replied to once: a second reply is refused, and costs nothing. Where X refuses it because this account is no part of that conversation, which X's API does and X's site does not, it is kept for a person to post by hand as this account: the answer states `queued`, its `write_queue_id` and X's reason as `why`, it costs nothing, and it counts as done. `list_write_queue` lists what waits. Costs 0.015, or 0.200 where `text` holds a link. {WRITES}")),
+        tool::<TextOn>("quote_post", &format!("Quote a post with `text`, 1 to 280 characters, and answer the quote's `id`. A post is quoted or reposted once, and not both: another is refused, and costs nothing. Where X refuses it because this account is no part of that conversation, which X's API does and X's site does not, it is kept for a person to post by hand as this account: the answer states `queued`, its `write_queue_id` and X's reason as `why`, it costs nothing, and it counts as done. `list_write_queue` lists what waits. Costs 0.015, or 0.200 where `text` holds a link. {WRITES}")),
         tool::<On>("like_post", &format!("Like a post. A post is liked once: a second like is refused, and costs nothing. Costs 0.015. {WRITES}")),
         tool::<On>("repost_post", &format!("Repost a post. A post is quoted or reposted once, and not both: another is refused, and costs nothing. Costs 0.015. {WRITES}")),
         tool::<On>("bookmark_post", &format!("Bookmark a post. Costs 0.005. {WRITES}")),
@@ -299,6 +307,8 @@ pub fn all() -> Vec<Tool> {
         tool::<Handle>("unfollow_user", &format!("Unfollow a user, by its `handle`, which may then be followed again. Costs 0.010, and 0.010 for reading the user where the cache does not have it. {WRITES}")),
         tool::<Listing>("read_queue", &format!("The posts in this agent's queue, which its psyops put there, in the order they came, as `posts`: each with its `post_id`, its `score`, the `psyop` that delivered it, that psyop's `message`, and when it was `queued`. Reading removes nothing: `mark_handled` does. `after` and `before` are a `post_id`. {LISTS} It costs nothing.")),
         tool::<Handled>("mark_handled", "Remove posts from the queue, by `post_ids`: those this agent has dealt with. All of them or none: one that is not in the queue is an error that names it, and nothing is removed. Answers how many were `removed` and how many are still `queued`. It costs nothing."),
+        tool::<Listing>("list_write_queue", &format!("The replies and quotes X would not take through its API, which wait for a person to post them by hand as this agent's account, the oldest first, as `writes`: each with its `id`, its `kind`, `reply` or `quote`, the `post_id` it replies to or quotes, its `text`, X's reason as `why`, and when it was `queued`. People are asked 5 minutes after the last one joined, and post them in this tool's frontend. One a person has posted is listed no longer, and nothing else says so. `after` and `before` are an `id`. {LISTS} It costs nothing.")),
+        tool::<Waiting>("remove_from_write_queue", "Withdraw one reply or quote from the write queue, by its `id`: no person is asked to post it, and this agent may reply to, or quote, that post again. Answers what was `removed`, and `write_queue`, how many still wait. One that is not there is an error. It costs nothing."),
         tool::<SetPsyop>(
             "set_psyop",
             "Make a psyop, a pipeline that gathers posts from X, ranks them, and puts what passes in this agent's queue, or replace the one of that `name`, which keeps what it delivered. `psyop` has `sources`, 1 to 10, each `{\"type\": \"search\", \"query\": …}`, `{\"type\": \"timeline\"}`, `{\"type\": \"mentions\"}` or `{\"type\": \"for_you\"}`, which is the posts a person scrolled past in X's For You feed and nothing where nobody has, with `max_posts`, 100 where absent, a `priority`, lower first, and a `filter` of `min_likes`, `max_likes`, and the same of `reposts`, `replies` and `views`, and `min_age_seconds`, `max_age_seconds`; \
@@ -327,7 +337,7 @@ pub fn all() -> Vec<Tool> {
         tool::<Listing>("list_rankers", &format!("The agents a psyop's stage may name as its `agent`, as `rankers`: each with its `name`, its `template`, its `index` and its `tags`. They are the agents this tool's template lets it ask. Whether one of them answers structured decisions, which ranking needs, is not known until it is asked. `after` and `before` are a `template:index`. {LISTS} It costs nothing.")),
         tool::<Nothing>(
             "get_status",
-            "This tool's status. It takes nothing. Answers `set_up`, whether X can be called, and where it cannot, `missing`: the X App, the account, or both. Then the `account`'s handle, the `quota`, what was `spent` in the last 24 hours, what is `left`, and what of that is `held` by calls that run now and left to no other, in US dollars, `frees`, when the oldest of that spending leaves the 24 hours, `queued`, how many posts are in the queue, and `for_you`, how many posts a person has saved from X's For You feed for the psyop whose gather waits for them. \
+            "This tool's status. It takes nothing. Answers `set_up`, whether X can be called, and where it cannot, `missing`: the X App, the account, or both. Then the `account`'s handle, the `quota`, what was `spent` in the last 24 hours, what is `left`, and what of that is `held` by calls that run now and left to no other, in US dollars, `frees`, when the oldest of that spending leaves the 24 hours, `queued`, how many posts are in the queue, `write_queue`, how many replies and quotes wait for a person to post them, and `for_you`, how many posts a person has saved from X's For You feed for the psyop whose gather waits for them. \
              It calls X for nothing and costs nothing. Where X is not set up, no tool here can set it up.",
         ),
     ]
@@ -398,16 +408,18 @@ async fn answer(state: &Shared, name: &str, arguments: JsonObject) -> Result<Ans
             value(write::act(state, act, &parameters::<On>(arguments)?.post_id, now).await)
         }
         "follow_user" | "unfollow_user" => value(write::follow(state, &parameters::<Handle>(arguments)?.handle, name == "unfollow_user", now).await),
-        "read_queue" | "list_psyops" | "list_rankers" => {
+        "read_queue" | "list_psyops" | "list_rankers" | "list_write_queue" => {
             let Listing { after, before, count } = parameters(arguments)?;
             let asked = Asked { after: after.as_deref(), before: before.as_deref(), count };
             match name {
                 "read_queue" => queue::read(state, asked).await,
                 "list_psyops" => psyops::list(state, asked).await,
+                "list_write_queue" => crate::deliver::list(state, asked).await,
                 _ => psyops::rankers(state, asked).await,
             }
             .map(Answered::Value)
         }
+        "remove_from_write_queue" => crate::deliver::remove(state, parameters::<Waiting>(arguments)?.id).await.map(Answered::Value),
         "mark_handled" => queue::handled(state, &parameters::<Handled>(arguments)?.post_ids).await.map(Answered::Value),
         "set_psyop" => {
             let SetPsyop { name, psyop } = parameters(arguments)?;
@@ -486,7 +498,7 @@ mod tests {
     fn every_tool_is_named_once_and_no_description_breaks_a_line() {
         let all = all();
         let mut names: Vec<&str> = all.iter().map(|tool| tool.name.as_ref()).collect();
-        assert_eq!(names.len(), 30);
+        assert_eq!(names.len(), 32);
         names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), all.len());

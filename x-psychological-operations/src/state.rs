@@ -59,6 +59,12 @@ pub struct State {
     pub pace: Pace,
     /// Where the account's sign-in stands.
     pub signing: Signing,
+    /// Told when something joins the write queue or leaves it, and
+    /// when the tool's mode is taken from the delivery of it.
+    pub queued: Notify,
+    /// The post whose page the browser is at while a person delivers
+    /// the write queue: the front one's.
+    pub front: Mutex<Option<String>>,
     /// What the calls that run now hold of the quota.
     pub holds: std::sync::Arc<crate::money::Holds>,
     /// What a person is scrolling X's For You feed for, where a
@@ -135,7 +141,7 @@ fn own() -> Own {
 #[cfg(test)]
 fn quick() -> Pace {
     use std::time::Duration;
-    Pace { every: Duration::from_millis(20), again: Duration::from_millis(30), later: Duration::from_millis(120) }
+    Pace { every: Duration::from_millis(20), again: Duration::from_millis(30), later: Duration::from_millis(120), settle: Duration::from_millis(400) }
 }
 
 /// A tool for a test: X is a fake, which is answered beside it, and

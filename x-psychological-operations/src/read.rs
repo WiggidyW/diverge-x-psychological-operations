@@ -278,6 +278,7 @@ pub async fn get_status(state: &State, now: DateTime<Utc>) -> Result<Value, Fail
         of.insert("frees".to_string(), json!(said(frees)));
     }
     of.insert("queued".to_string(), json!(crate::queue::count(instance).await?));
+    of.insert("write_queue".to_string(), json!(crate::deliver::count(instance).await?));
     of.insert("for_you".to_string(), json!(crate::gather::scrolled(instance).await?));
     Ok(Value::Object(of))
 }
@@ -317,7 +318,7 @@ mod tests {
         block_on(async {
             let Some((state, fake)) = faked("read_unset").await else { return };
             assert!(get_me(&state, 900, at(0)).await.expect_err("not set up").to_string().contains("X is not set up"));
-            assert_eq!(get_status(&state, at(0)).await.expect("the status"), json!({ "set_up": false, "missing": ["the X App: no client id and secret are registered for this image", "the account: no X account is signed in for this agent"], "quota": 1.0, "spent": 0.0, "left": 1.0, "held": 0.0, "queued": 0, "for_you": 0 }));
+            assert_eq!(get_status(&state, at(0)).await.expect("the status"), json!({ "set_up": false, "missing": ["the X App: no client id and secret are registered for this image", "the account: no X account is signed in for this agent"], "quota": 1.0, "spent": 0.0, "left": 1.0, "held": 0.0, "queued": 0, "write_queue": 0, "for_you": 0 }));
             assert_eq!(fake.count(), 0);
         });
     }
@@ -347,7 +348,7 @@ mod tests {
             // A post X does not have.
             fake.answer(200, json!({ "errors": [{ "title": "Not Found Error", "detail": "Could not find tweet with id: [2]." }] }));
             assert!(get_post(&state, "2", 900, at(57_600)).await.expect_err("no post").to_string().contains("X has no post 2"));
-            assert_eq!(get_status(&state, at(57_600)).await.expect("the status"), json!({ "set_up": true, "account": "alice", "quota": 1.0, "spent": 0.03, "left": 0.97, "held": 0.0, "frees": "2027-01-16T08:00:00Z", "queued": 0, "for_you": 0 }));
+            assert_eq!(get_status(&state, at(57_600)).await.expect("the status"), json!({ "set_up": true, "account": "alice", "quota": 1.0, "spent": 0.03, "left": 0.97, "held": 0.0, "frees": "2027-01-16T08:00:00Z", "queued": 0, "write_queue": 0, "for_you": 0 }));
         });
     }
 

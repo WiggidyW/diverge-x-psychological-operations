@@ -69,6 +69,8 @@ pub async fn register(State(state): State<Shared>, Json(request): Json<Request>)
     }
     // Rule 4. From now on the tool asks for what it lacks.
     tokio::spawn(crate::gate::run(state.clone()));
+    // And for what waits in the write queue, when its time comes.
+    tokio::spawn(crate::deliver::run(state.clone()));
     Ok((StatusCode::OK, Json(Response { dependencies: Vec::new(), permissions })))
 }
 

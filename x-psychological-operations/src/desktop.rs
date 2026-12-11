@@ -99,19 +99,33 @@ pub struct Shown {
     /// The profile it runs with.
     pub profile: &'static str,
     /// The address it is at.
-    pub address: &'static str,
+    pub address: String,
 }
 
 /// What the browser shows in a mode, where it shows anything: rules
 /// 1 and 4.
 pub fn shown(mode: Mode) -> Option<Shown> {
     match mode {
-        Mode::XApp => Some(Shown { profile: CONSOLE_PROFILE, address: CONSOLE }),
-        Mode::Account => Some(Shown { profile: PROFILE, address: SIGN_IN }),
+        Mode::XApp => Some(Shown { profile: CONSOLE_PROFILE, address: CONSOLE.to_string() }),
+        Mode::Account => Some(Shown { profile: PROFILE, address: SIGN_IN.to_string() }),
         // Scrolled for, it is what it is when idle, so nothing reloads.
-        Mode::Idle | Mode::Scroll => Some(Shown { profile: PROFILE, address: HOME }),
+        // Delivered for, it is at the front post's page: see `showing`.
+        Mode::Idle | Mode::Scroll | Mode::Deliver => Some(Shown { profile: PROFILE, address: HOME.to_string() }),
         Mode::Starting | Mode::Waiting => None,
     }
+}
+
+/// What the browser shows now: what its mode says, and while the
+/// write queue is delivered, the page of the front post there.
+pub fn showing(state: &State) -> Option<Shown> {
+    let mode = *state.mode.borrow();
+    let mut shown = shown(mode)?;
+    if mode == Mode::Deliver
+        && let Some(front) = state.front.lock().unwrap_or_else(PoisonError::into_inner).as_deref()
+    {
+        shown.address = crate::deliver::address(front);
+    }
+    Some(shown)
 }
 
 /// What the browser is started with. Each of these either is needed
@@ -147,7 +161,7 @@ pub fn started_with(shown: &Shown) -> Vec<String> {
     arguments.push(format!("--user-data-dir={}", shown.profile));
     arguments.push("--remote-debugging-address=127.0.0.1".to_string());
     arguments.push(format!("--remote-debugging-port={CONTROL_PORT}"));
-    arguments.push(shown.address.to_string());
+    arguments.push(shown.address.clone());
     arguments
 }
 
@@ -376,11 +390,12 @@ async fn session(state: &State) -> Result<(), String> {
     let mut wait = Duration::ZERO;
     let outcome = loop {
         // Rules 4 and 5. With nothing to show, everything is stopped: rule 1.
-        let Some(wanted) = shown(*mode.borrow_and_update()) else { break Ok(()) };
+        mode.borrow_and_update();
+        let Some(wanted) = showing(state) else { break Ok(()) };
         match browser.as_mut() {
             Some((_, current)) if current.profile == wanted.profile => {
                 if current.address != wanted.address {
-                    if let Err(why) = go(wanted.address).await {
+                    if let Err(why) = go(&wanted.address).await {
                         log(&why);
                     }
                     current.address = wanted.address;
@@ -469,9 +484,9 @@ mod tests {
     #[test]
     fn the_browser_is_what_the_mode_says() {
         // Rule 4: the console has a profile of its own.
-        assert_eq!(shown(Mode::XApp), Some(Shown { profile: "/root/x-app", address: "https://console.x.com/" }));
-        assert_eq!(shown(Mode::Account), Some(Shown { profile: "/root/account", address: "https://x.com/" }));
-        assert_eq!(shown(Mode::Idle), Some(Shown { profile: "/root/account", address: "https://x.com/home" }));
+        assert_eq!(shown(Mode::XApp), Some(Shown { profile: "/root/x-app", address: "https://console.x.com/".to_string() }));
+        assert_eq!(shown(Mode::Account), Some(Shown { profile: "/root/account", address: "https://x.com/".to_string() }));
+        assert_eq!(shown(Mode::Idle), Some(Shown { profile: "/root/account", address: "https://x.com/home".to_string() }));
         // Scrolled for, the browser is where it is when idle, so nothing reloads.
         assert_eq!(shown(Mode::Scroll), shown(Mode::Idle));
         // Rule 1: a tool that waits, or has not looked yet, shows no browser.

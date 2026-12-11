@@ -11,7 +11,8 @@
 //!    and for that source alone: until enough posts are saved, or the
 //!    gather's time runs out.
 //! 2. **The tool is then in the mode [`Mode::Scroll`]**, which only an
-//!    idle tool goes into: its frontend shows X, as it does when idle,
+//!    idle tool goes into, or one whose write queue is being delivered,
+//!    which it cuts off: its frontend shows X, as it does when idle,
 //!    and a panel with a Save button.
 //! 3. **A request stands while it waits**, as the X App's and the
 //!    account's do: one sentence and a link, made again when someone
@@ -127,12 +128,15 @@ pub async fn waited<'a>(state: &'a State, kept: &Kept, timeout: Duration) -> Res
         return Err(format!("the psyop was still in line after {} seconds, behind another of this agent's that is scrolled for: the tool has one browser, and nobody was asked for this one. `run_psyop_gather` joins the line again", timeout.as_secs()));
     };
     // Rule 2.
-    if *state.mode.borrow() != Mode::Idle {
+    if !matches!(*state.mode.borrow(), Mode::Idle | Mode::Deliver) {
         return Err("the tool is not idle, so nobody can be asked to scroll: `get_status` says what it waits for".to_string());
     }
     forgotten(instance).await?;
     *state.scroll.lock().unwrap_or_else(PoisonError::into_inner) = Some(Scroll { psyop: kept.name.clone(), wanted, filter: source.filter.clone() });
+    // Taken from the delivery of the write queue, where that was on:
+    // it is told, and withdraws what it asks.
     state.mode.send_replace(Mode::Scroll);
+    state.queued.notify_one();
     let _leaving = Leaving(state);
     let own = state.own()?;
     let text = text(own.agent.name.as_deref(), &kept.name, wanted, asks::frontend(own).as_deref());

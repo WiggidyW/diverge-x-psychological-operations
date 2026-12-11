@@ -33,7 +33,7 @@ use tokio::sync::OnceCell;
 const ENSURED: u32 = 3;
 
 /// The instance's tables.
-const INSTANCE: [&str; 11] = [
+const INSTANCE: [&str; 13] = [
     // The account: one row at most.
     "create table if not exists x_account (one boolean primary key default true check (one), user_id text not null, handle text not null, access_token text not null, refresh_token text, expires_at timestamptz not null, scope text not null default '', lapsed boolean not null default false, saved_at timestamptz not null default now())",
     // What was spent, each with when and by which call.
@@ -53,6 +53,11 @@ const INSTANCE: [&str; 11] = [
     // which no psyop has taken yet, each with what X's page showed of
     // it, where that was noted. Filled elsewhere: rule 2.
     "create table if not exists for_you (post_id text primary key, seen timestamptz not null default now(), likes bigint, reposts bigint, replies bigint, views bigint, posted timestamptz)",
+    // The write queue: what X would not take through its API, for a
+    // person to post, in the order it joined; and when its timer
+    // began.
+    "create table if not exists write_queue (id bigserial primary key, kind text not null, post_id text not null, text text not null, why text not null, queued timestamptz not null, unique (kind, post_id))",
+    "create table if not exists write_timer (one boolean primary key default true check (one), since timestamptz not null)",
     // The agent's browser profile, packed, in pieces.
     "create table if not exists browser_profile (one boolean primary key default true check (one), sha256 text not null, bytes bigint not null, pieces integer not null, kept timestamptz not null)",
     "create table if not exists browser_profile_pieces (seq integer primary key, data bytea not null)",

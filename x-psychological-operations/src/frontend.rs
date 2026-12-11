@@ -74,6 +74,7 @@ pub fn routes() -> Router<Shared> {
         .route("/frontend/done", post(done))
         .route("/frontend/again", post(again))
         .route("/frontend/save", post(save))
+        .route("/frontend/posted", post(posted))
         .nest_service("/frontend/novnc", ServeDir::new(NOVNC))
 }
 
@@ -91,6 +92,7 @@ pub async fn status(State(state): State<Shared>) -> Json<Value> {
             status["account"] = json!({ "approved": approved, "failed": failed });
         }
         Mode::Scroll => status["scroll"] = json!(crate::scroll::shown(&state).await),
+        Mode::Deliver => status["deliver"] = json!(crate::deliver::shown(&state).await),
         Mode::Starting | Mode::Waiting | Mode::Idle => {}
     }
     Json(status)
@@ -156,6 +158,20 @@ pub async fn again(State(state): State<Shared>) -> Acted {
 pub async fn save(State(state): State<Shared>) -> Acted {
     during(&state, Mode::Scroll)?;
     crate::scroll::saved(&state, Utc::now()).await.map(Json).map_err(|why| refused(StatusCode::BAD_REQUEST, why))
+}
+
+/// What `POST /frontend/posted` takes.
+#[derive(Debug, Deserialize)]
+pub struct Posted {
+    /// The post the panel showed, as the status named it.
+    id: u64,
+}
+
+/// `POST /frontend/posted`: a person posted the front one of the
+/// write queue, and says so. Rule 2.
+pub async fn posted(State(state): State<Shared>, Json(given): Json<Posted>) -> Acted {
+    during(&state, Mode::Deliver)?;
+    crate::deliver::posted(&state, given.id).await.map(Json).map_err(|why| refused(StatusCode::BAD_REQUEST, why))
 }
 
 /// `GET /frontend/vnc`: the display's VNC connection, as a WebSocket.
@@ -265,7 +281,7 @@ mod tests {
             let Some((state, fake)) = faked("frontend_status").await else { return };
             seed(&state, true, None).await;
             // Rule 3: with an App there, nothing of it is stated in any mode.
-            for mode in [Mode::Starting, Mode::Waiting, Mode::XApp, Mode::Account, Mode::Idle, Mode::Scroll] {
+            for mode in [Mode::Starting, Mode::Waiting, Mode::XApp, Mode::Account, Mode::Idle, Mode::Scroll, Mode::Deliver] {
                 state.mode.send_replace(mode);
                 let Json(status) = status(State(state.clone())).await;
                 let text = status.to_string();
@@ -302,14 +318,19 @@ mod tests {
                 state.mode.send_replace(mode);
                 assert_eq!(said(x_app(State(state.clone()), pasted()).await).0, 409, "{mode:?}");
             }
-            for mode in [Mode::Starting, Mode::Waiting, Mode::XApp, Mode::Idle, Mode::Scroll] {
+            for mode in [Mode::Starting, Mode::Waiting, Mode::XApp, Mode::Idle, Mode::Scroll, Mode::Deliver] {
                 state.mode.send_replace(mode);
                 assert_eq!((said(approve(State(state.clone())).await).0, said(done(State(state.clone())).await).0, said(again(State(state.clone())).await).0), (409, 409, 409), "{mode:?}");
             }
             // A Save is taken only while a psyop is scrolled for.
-            for mode in [Mode::Starting, Mode::Waiting, Mode::XApp, Mode::Account, Mode::Idle] {
+            for mode in [Mode::Starting, Mode::Waiting, Mode::XApp, Mode::Account, Mode::Idle, Mode::Deliver] {
                 state.mode.send_replace(mode);
                 assert_eq!(said(save(State(state.clone())).await).0, 409, "{mode:?}");
+            }
+            // And Posted only while the write queue is delivered.
+            for mode in [Mode::Starting, Mode::Waiting, Mode::XApp, Mode::Account, Mode::Idle, Mode::Scroll] {
+                state.mode.send_replace(mode);
+                assert_eq!(said(posted(State(state.clone()), Json(Posted { id: 1 })).await).0, 409, "{mode:?}");
             }
             let image = state.store.image(&state.client).await.expect("the database");
             assert_eq!(credentials::app(image).await, Ok(None));

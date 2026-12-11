@@ -75,7 +75,7 @@ function connect() {
 // Whether the tool has a browser to show: it has none while it waits
 // for another agent's tool to register the X App.
 function shows(status) {
-  return status.mode === "x_app" || status.mode === "account" || status.mode === "idle" || status.mode === "scroll";
+  return status.mode === "x_app" || status.mode === "account" || status.mode === "idle" || status.mode === "scroll" || status.mode === "deliver";
 }
 
 function say(status) {
@@ -261,6 +261,28 @@ function scroll(of, agent) {
   body.append(counted, actions, said);
 }
 
+// The panel while a person posts what waits in the write queue: one
+// post at a time, the front one, whose page the browser is at.
+function deliver(of, agent) {
+  const reply = of.kind === "reply";
+  title.textContent = reply ? "Post a reply" : "Post a quote";
+  const more = of.waiting > 1 ? ` ${of.waiting - 1} more wait after this one.` : "";
+  body.append(make("p", `${agent || "The agent"} wrote this ${reply ? "reply" : "quote"}, and X would not take it from a program. Post it here, as its account.${more}`));
+  const steps = make("ol");
+  steps.append(step(reply ? "Under the post, in the browser here, click **Reply**." : "Under the post, in the browser here, click **Repost**, and then **Quote**."));
+  const text = step("Paste this as its text:");
+  text.append(copy(of.text));
+  steps.append(text);
+  steps.append(step(reply ? "Click **Reply** to post it." : "Click **Post**."));
+  steps.append(step("When X shows it posted, click **Posted** here."));
+  body.append(steps);
+  const said = make("div", "", "said");
+  const posted = make("button", "Posted", "main"); posted.type = "button";
+  posted.addEventListener("click", () => act("posted", { id: of.id }, said, posted));
+  const actions = make("div", undefined, "actions"); actions.append(posted);
+  body.append(actions, said);
+}
+
 function waiting() {
   title.textContent = "The X App is being registered";
   body.append(make("p", "Another agent's tool on this daemon is asking for the X App, which all of them share. Open that one's frontend to register it."));
@@ -275,7 +297,7 @@ function draw(status) {
     counted.textContent = `${scrolled.saved} of ${scrolled.wanted} saved`;
     return;
   }
-  const of = status.mode === "x_app" ? status.x_app : status.mode === "account" ? status.account : null;
+  const of = status.mode === "x_app" ? status.x_app : status.mode === "account" ? status.account : status.mode === "deliver" ? status.deliver : null;
   const now = scrolled ? JSON.stringify(["scroll", scrolled.psyop, status.agent]) : JSON.stringify([status.mode, of, status.agent]);
   if (now === drawn) return;
   drawn = now;
@@ -284,6 +306,7 @@ function draw(status) {
   if (status.mode === "x_app" && of) x_app(of);
   else if (status.mode === "account" && of) account(of, status.agent);
   else if (scrolled) { scroll(scrolled, status.agent); counted.textContent = `${scrolled.saved} of ${scrolled.wanted} saved`; }
+  else if (status.mode === "deliver" && of) deliver(of, status.agent);
   else if (status.mode === "waiting") waiting();
   panel.hidden = body.childElementCount === 0;
   place();

@@ -25,6 +25,7 @@ mod cache;
 mod credentials;
 mod daemon;
 mod decisions;
+mod deliver;
 mod desktop;
 mod feed;
 mod frontend;

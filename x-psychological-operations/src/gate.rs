@@ -68,6 +68,10 @@ pub enum Mode {
     /// [`scroll`](crate::scroll). It is the gather that puts the tool
     /// in this mode, and takes it out.
     Scroll,
+    /// It lacks nothing, and people are asked to post what waits in
+    /// the write queue: see [`deliver`](crate::deliver). The least of
+    /// the modes: any other takes its place.
+    Deliver,
 }
 
 /// How often the gate looks, and asks again: rule 5.
@@ -80,11 +84,14 @@ pub struct Pace {
     /// How long after a request that could not stand one is made
     /// again.
     pub later: Duration,
+    /// How long after the last post joined the write queue people are
+    /// asked to post what waits there.
+    pub settle: Duration,
 }
 
 impl Default for Pace {
     fn default() -> Pace {
-        Pace { every: Duration::from_secs(3), again: Duration::from_secs(3), later: Duration::from_secs(30) }
+        Pace { every: Duration::from_secs(3), again: Duration::from_secs(3), later: Duration::from_secs(30), settle: Duration::from_secs(300) }
     }
 }
 
@@ -277,10 +284,10 @@ async fn pass(state: &State) -> Result<(), String> {
         state.mode.send_replace(Mode::Account);
         stood(state, Need::Account, None).await?;
     }
-    // Rule 4. A tool that is scrolled for lacks nothing either, and is
-    // left as it is.
+    // Rule 4. A tool that is scrolled for, or delivered for, lacks
+    // nothing either, and is left as it is.
     state.mode.send_if_modified(|mode| {
-        let changes = *mode != Mode::Scroll && *mode != Mode::Idle;
+        let changes = !matches!(*mode, Mode::Scroll | Mode::Deliver | Mode::Idle);
         if changes {
             *mode = Mode::Idle;
         }
