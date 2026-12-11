@@ -201,6 +201,12 @@ in a browser, signed in.
 - **A `for_you` source takes the newest that wait**, `max_posts` at
   most, reads those posts through the API, paid for and cached as any
   read is, and clears what it took, whatever came of it.
+- **Its filter is applied before anything is paid for**, where it can
+  be. Whatever fills the table may note beside an id what X's page
+  showed of the post: its likes, reposts, replies and views, and when
+  it was made. A post that fails the source's filter by those is
+  cleared and never asked of X. The filter is applied again to what X
+  answers, which is exact where the page's numbers are rounded.
 - **What it does not take is cleared too**, unread and unpaid for. No
   source keeps anything from one run to the next. Only what a run
   meant to take and the quota did not cover stays, since X cannot be

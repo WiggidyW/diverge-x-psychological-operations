@@ -50,8 +50,9 @@ const INSTANCE: [&str; 11] = [
     "create table if not exists queue (place bigserial primary key, post_id text not null unique, score double precision not null, psyop text not null, message text, queued timestamptz not null)",
     "create index if not exists delivered_psyop on delivered (psyop)",
     // The posts a person scrolled past in X's For You feed, by id,
-    // which no psyop has taken yet. Filled elsewhere: rule 2.
-    "create table if not exists for_you (post_id text primary key, seen timestamptz not null default now())",
+    // which no psyop has taken yet, each with what X's page showed of
+    // it, where that was noted. Filled elsewhere: rule 2.
+    "create table if not exists for_you (post_id text primary key, seen timestamptz not null default now(), likes bigint, reposts bigint, replies bigint, views bigint, posted timestamptz)",
     // The agent's browser profile, packed, in pieces.
     "create table if not exists browser_profile (one boolean primary key default true check (one), sha256 text not null, bytes bigint not null, pieces integer not null, kept timestamptz not null)",
     "create table if not exists browser_profile_pieces (seq integer primary key, data bytea not null)",

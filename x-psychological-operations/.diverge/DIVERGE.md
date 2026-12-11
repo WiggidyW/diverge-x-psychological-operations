@@ -645,7 +645,7 @@ and does not fill.
 
 | What | Where | Columns |
 |---|---|---|
-| The posts a person scrolled past in For You | the instance's database, table `for_you` | `post_id`, `seen` |
+| The posts a person scrolled past in For You | the instance's database, table `for_you` | `post_id`, `seen`, and what X's page showed of the post where it was noted: `likes`, `reposts`, `replies`, `views`, `posted` |
 
 - **Whatever shows the person X writes it**: a row for each post that
   went by, with its id. The frontend's browser is to, and does not
@@ -811,6 +811,11 @@ stated it on 2026-12-11.
   anything from one run to the next: those are cleared, unread and
   unpaid for. Where nobody has scrolled, it gives nothing: a run
   waits for nobody.
+- **A `for_you` source's `filter` is applied before anything is paid
+  for**, where it can be: a post that fails it by what X's page
+  showed of it is cleared, and is never asked of X. A post with
+  nothing noted is read, and filtered then. `max_posts` counts the
+  posts that pass that first filter.
 - **`max_posts`** is how many a source reads at most: 100 where
   absent, 500 at most.
 - **`filter`** keeps the posts that pass every member it gives:

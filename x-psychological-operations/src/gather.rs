@@ -32,6 +32,16 @@
 //!    next: the ids past `max_posts` are cleared, unread and unpaid
 //!    for. Only what a run meant to take and the quota did not cover
 //!    stays, since X cannot be asked for it again.
+//! 10. **A For You source's filter is applied before anything is
+//!     paid for**, where it can be. Whatever fills the table may note
+//!     beside a post's id what X's page showed of it: its likes, its
+//!     reposts, its replies, its views, and when it was made. A post
+//!     that fails the filter by what was noted is cleared, and is
+//!     never asked of X. One with nothing noted is read, and filtered
+//!     then, as rule 5 has it: the filter is always applied again to
+//!     what X answers, which is exact where the page's numbers are
+//!     rounded and older. `max_posts` counts the posts that pass this
+//!     first filter, since passing it costs nothing.
 
 use std::cmp::Reverse;
 use std::collections::HashSet;
@@ -105,15 +115,48 @@ async fn patient<T, A: Future<Output = Result<T, Failure>>>(ask: impl Fn() -> A)
     }
 }
 
-/// What the For You source gives: rules 8 and 9, and rules 2 to 5 as
+/// What X's page showed of a post a person scrolled past, where it
+/// was noted: rule 10.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Noted {
+    /// Its likes.
+    pub likes: Option<u64>,
+    /// Its reposts.
+    pub reposts: Option<u64>,
+    /// Its replies.
+    pub replies: Option<u64>,
+    /// Its views.
+    pub views: Option<u64>,
+    /// When it was made.
+    pub posted: Option<DateTime<Utc>>,
+}
+
+/// Whether a post could pass a filter, by what was noted of it: rule
+/// 10. What was not noted fails nothing.
+pub fn foreseen(filter: &Filter, noted: &Noted, now: DateTime<Utc>) -> bool {
+    let within = |value: Option<u64>, least: Option<u64>, most: Option<u64>| value.is_none_or(|value| least.is_none_or(|least| value >= least) && most.is_none_or(|most| value <= most));
+    let age = noted.posted.map(|made| u64::try_from((now - made).num_seconds()).unwrap_or(0));
+    within(noted.likes, filter.min_likes, filter.max_likes) && within(noted.reposts, filter.min_reposts, filter.max_reposts) && within(noted.replies, filter.min_replies, filter.max_replies) && within(noted.views, filter.min_views, filter.max_views) && within(age, filter.min_age_seconds, filter.max_age_seconds)
+}
+
+/// What the For You source gives: rules 8 to 10, and rules 2 to 5 as
 /// of any source.
 async fn for_you(state: &State, ready: &Ready, source: &Source, cost: &mut Mills, stopped: &mut Option<String>, now: DateTime<Utc>) -> Result<Vec<Post>, Failure> {
     let instance = state.store.instance(&state.client).await?;
     let most = usize::try_from(source.max_posts.unwrap_or(POSTS)).unwrap_or(usize::MAX);
-    let rows = sqlx::query("select post_id from for_you order by seen desc, post_id desc").fetch_all(instance).await.map_err(failed)?;
-    let mut scrolled: Vec<String> = rows.iter().map(|row| row.try_get("post_id").map_err(failed)).collect::<Result<_, _>>()?;
-    // Rule 9.
-    let extras = scrolled.split_off(most.min(scrolled.len()));
+    let rows = sqlx::query("select post_id, likes, reposts, replies, views, posted from for_you order by seen desc, post_id desc").fetch_all(instance).await.map_err(failed)?;
+    let (mut scrolled, mut extras) = (Vec::new(), Vec::new());
+    for row in &rows {
+        let count = |name: &str| row.try_get::<Option<i64>, _>(name).map(|count| count.and_then(|count| u64::try_from(count).ok())).map_err(failed);
+        let noted = Noted { likes: count("likes")?, reposts: count("reposts")?, replies: count("replies")?, views: count("views")?, posted: row.try_get("posted").map_err(failed)? };
+        let id: String = row.try_get("post_id").map_err(failed)?;
+        // Rule 10, and then rule 9.
+        if scrolled.len() < most && source.filter.as_ref().is_none_or(|filter| foreseen(filter, &noted, now)) {
+            scrolled.push(id);
+        } else {
+            extras.push(id);
+        }
+    }
     if !extras.is_empty() {
         sqlx::query("delete from for_you where post_id = any($1)").bind(&extras).execute(instance).await.map_err(failed)?;
     }
@@ -313,6 +356,34 @@ mod tests {
             let short = gather(&state, &ready, "fy", &it, at(60)).await.expect("gathered");
             assert!(short.posts.is_empty() && short.stopped.is_some());
             assert_eq!(scrolled(instance).await, Ok(3));
+        });
+    }
+
+    #[test]
+    fn what_was_noted_of_a_scrolled_post_filters_it_before_it_is_paid_for() {
+        let filter = |value: serde_json::Value| serde_json::from_value::<Filter>(value).expect("a filter");
+        let noted = Noted { likes: Some(5), reposts: None, replies: Some(0), views: Some(1200), posted: Some(at(-600)) };
+        // Rule 10: by what was noted, and nothing fails for what was not.
+        assert!(foreseen(&filter(json!({ "min_likes": 5, "min_reposts": 99, "max_replies": 0, "min_views": 1000, "max_age_seconds": 600 })), &noted, at(0)));
+        for no in [json!({ "min_likes": 6 }), json!({ "max_likes": 4 }), json!({ "min_replies": 1 }), json!({ "max_views": 1000 }), json!({ "max_age_seconds": 599 }), json!({ "min_age_seconds": 601 })] {
+            assert!(!foreseen(&filter(no.clone()), &noted, at(0)), "{no}");
+        }
+        assert!(foreseen(&filter(json!({ "min_likes": 1000, "max_age_seconds": 1 })), &Noted::default(), at(0)));
+        block_on(async {
+            let Some((state, fake)) = faked("gather_for_you_noted").await else { return };
+            seed(&state, true, Some(at(172_800))).await;
+            let ready = credentials::ready(&state, at(0)).await.expect("ready");
+            let instance = state.store.instance(&state.client).await.expect("the database");
+            let it = psyop(json!({ "sources": [{ "type": "for_you", "max_posts": 2, "filter": { "min_likes": 10 } }] }));
+            // Newest first: 75 has too few likes noted; 74 has enough; 73 has none noted;
+            // 72 has enough, and is past the two that are wanted; 71 has too few.
+            sqlx::query("insert into for_you (post_id, seen, likes) values ('71', $1, 2), ('72', $2, 50), ('73', $3, null), ('74', $4, 11), ('75', $5, 9)").bind(at(1)).bind(at(2)).bind(at(3)).bind(at(4)).bind(at(5)).execute(instance).await.expect("scrolled");
+            // X is asked for two posts, and for none that what was noted ruled out.
+            fake.answer(200, answered(&[("74", "7", "a", 12), ("73", "8", "b", 3)], None));
+            let gathered = gather(&state, &ready, "fy", &it, at(10)).await.expect("gathered");
+            assert_eq!(fake.calls(), [format!("GET {}", calls::posts(&["74", "73"]))]);
+            // Two posts and two authors were paid for, and the filter was applied again to what X said.
+            assert_eq!((gathered.posts.iter().map(|post| post.id.as_str()).collect::<Vec<_>>(), gathered.cost, scrolled(instance).await), (vec!["74"], 30, Ok(0)));
         });
     }
 
