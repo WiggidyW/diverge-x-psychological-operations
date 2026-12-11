@@ -56,6 +56,10 @@ pub enum SourceType {
     Timeline,
     /// The posts that mention the account.
     Mentions,
+    /// The posts a person scrolled past in X's For You feed, which X's
+    /// API does not give: those collected since a psyop last took
+    /// them.
+    ForYou,
 }
 
 /// Which posts of a source are kept. Each member is optional, and a
@@ -99,7 +103,7 @@ pub struct Filter {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Source {
-    /// What it reads: `search`, `timeline` or `mentions`.
+    /// What it reads: `search`, `timeline`, `mentions` or `for_you`.
     pub r#type: SourceType,
     /// What a `search` searches for, as X writes a query. Only a
     /// search has one.
@@ -483,7 +487,8 @@ pub mod tests {
         assert_eq!((check(&least), least.sort, least.stages.len()), (Ok(()), Sort::Newest, 0));
         // A member that is not one is refused, and so is a stage of no kind.
         assert!(serde_json::from_value::<Psyop>(json!({ "sources": [{ "type": "timeline" }], "trigger": { "type": "interval" } })).is_err());
-        assert!(serde_json::from_value::<Psyop>(json!({ "sources": [{ "type": "for_you" }] })).is_err());
+        assert!(serde_json::from_value::<Psyop>(json!({ "sources": [{ "type": "discord" }] })).is_err());
+        assert_eq!(check(&psyop(json!({ "sources": [{ "type": "for_you", "max_posts": 50 }] }))), Ok(()));
     }
 
     #[test]

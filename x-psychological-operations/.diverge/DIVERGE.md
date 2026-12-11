@@ -184,6 +184,23 @@ The tool reads two things, and writes neither.
   The daemon keeps an image's database for its digest, and an agent's
   tool's for a template made of that digest.
 
+## What a person scrolled past
+
+X's API does not give the For You feed. A person sees it at x.com,
+and the tool reads what they saw from one more table, which it makes
+and does not fill.
+
+| What | Where | Columns |
+|---|---|---|
+| The posts a person scrolled past in For You | the instance's database, table `for_you` | `post_id`, `seen` |
+
+- **Whatever shows the person X writes it**: a row for each post that
+  went by, with its id. That is the frontend's work, and is not
+  built.
+- **A psyop's `for_you` source takes them**: see
+  [sources](#sources).
+- **`get_status` answers how many wait**, as `for_you`.
+
 ## Tools
 
 ### Using X
@@ -214,7 +231,7 @@ The tool reads two things, and writes neither.
 
 | tool | what it does |
 |---|---|
-| `get_status` | whether X is set up, what was spent, what is left, how many posts are queued |
+| `get_status` | whether X is set up, what was spent, what is left, how many posts are queued, how many scrolled posts wait |
 | `read_queue` | the posts in the queue |
 | `mark_handled` | removes posts from the queue |
 | `set_psyop` | makes a psyop, or replaces one |
@@ -332,8 +349,13 @@ stated it on 2026-12-11.
 
 ### Sources
 
-- **`search`**, with its `query`; **`timeline`**; **`mentions`**. A
-  psyop has 1 to 10.
+- **`search`**, with its `query`; **`timeline`**; **`mentions`**;
+  **`for_you`**. A psyop has 1 to 10.
+- **`for_you`** is the posts a person scrolled past in X's For You
+  feed. It takes the oldest that wait, `max_posts` at most, reads
+  them through the API, which is paid for as any read is, and clears
+  what it took. Where nobody has scrolled, it gives nothing: a run
+  waits for nobody.
 - **`max_posts`** is how many a source reads at most: 100 where
   absent, 500 at most.
 - **`filter`** keeps the posts that pass every member it gives:
@@ -416,7 +438,7 @@ passes.
 | Where | What |
 |---|---|
 | The image's database | the X App, the cache, and which posts and users X charged the App for today |
-| The instance's database | the account and its tokens, what was spent in the last 24 hours, what was done to which post and user, the psyops and how each last ran, what a failed stage was given, what each psyop delivered, and the queue |
+| The instance's database | the account and its tokens, what was spent in the last 24 hours, what was done to which post and user, the psyops and how each last ran, what a failed stage was given, what each psyop delivered, the queue, and the posts a person scrolled past that no psyop has taken |
 
 What was done to which post, and what each psyop delivered, are kept
 without end: each is an id a row, and the second goes with its psyop.

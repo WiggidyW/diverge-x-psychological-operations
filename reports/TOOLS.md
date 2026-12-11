@@ -90,7 +90,7 @@ These are the tool's own: its status, the queue, and the psyops.
 
 | Tool | Arguments | Details |
 |---|---|---|
-| `get_status` | none | Whether X is set up, and what is missing where it is not; the account, by its handle; the quota, what was spent in the last 24 hours, what is left, and when the oldest of that spending leaves the 24 hours; how many posts are in the queue. |
+| `get_status` | none | Whether X is set up, and what is missing where it is not; the account, by its handle; the quota, what was spent in the last 24 hours, what is left, and when the oldest of that spending leaves the 24 hours; how many posts are in the queue; how many posts a person scrolled past in For You wait for a psyop to take them. |
 | `read_queue` | `after`, `before`, `count` (optional) | The posts in this agent's queue, in the order they came: each with its `post_id`, its `score`, the `psyop` that delivered it, that psyop's `message`, and when it was queued. Reading removes nothing. |
 | `mark_handled` | `post_ids` (list of text) | Removes posts from the queue. All of them or none: one that is not in the queue is an error that names it. |
 | `set_psyop` | `name` (text, 1 to 100 characters); `psyop` (object: `sources`, `sort`, `stages`, `message`) | Makes a psyop, or replaces the one of that name, which keeps what it delivered. Refused, with why, where it has no source, a stage names an agent that is no ranker, or a number is out of range. |

@@ -30,6 +30,11 @@ pub fn post(id: &str) -> String {
     format!("/tweets/{}?{POSTS}", encoded(id))
 }
 
+/// Several posts, by their ids: 100 at most.
+pub fn posts(ids: &[&str]) -> String {
+    format!("/tweets?ids={}&{POSTS}", ids.iter().map(|id| encoded(id)).collect::<Vec<_>>().join(","))
+}
+
 /// A page of `count`, after the page that gave `after`, named as the
 /// endpoint names it.
 fn page(count: u64, after: Option<&str>, token: &str) -> String {
@@ -77,6 +82,7 @@ mod tests {
     fn an_endpoint_is_asked_the_same_fields_by_everyone() {
         assert_eq!(post("123"), format!("/tweets/123?{POSTS}"));
         assert_eq!(me(), format!("/users/me?{USERS}"));
+        assert_eq!(posts(&["1", "22", "333"]), format!("/tweets?ids=1,22,333&{POSTS}"));
         assert_eq!(user("Bob_1"), format!("/users/by/username/bob_1?{USERS}"));
         // A search pages by another name than the rest.
         assert_eq!(search("from:bob #eth", 10, None), format!("/tweets/search/recent?query=from%3Abob%20%23eth&max_results=10&{POSTS}"));

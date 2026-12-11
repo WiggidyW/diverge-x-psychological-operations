@@ -161,6 +161,17 @@ pub async fn page(state: &State, ready: &Ready, call: &str, list: Posts<'_>, pag
     Ok((posts, model::next(&got.body), got))
 }
 
+/// Several posts, by their ids, 100 at most, in the order of the ids,
+/// and the read it was. One X does not have, or does not show this
+/// account, is not among them.
+pub async fn batch(state: &State, ready: &Ready, call: &str, ids: &[&str], age: u64, now: DateTime<Utc>) -> Result<(Vec<Post>, Got), Failure> {
+    let most = Mills::try_from(ids.len()).unwrap_or(Mills::MAX).saturating_mul(POST + USER);
+    let got = x::read(state, ready, &Asked { call, path: calls::posts(ids), kind: Kind::Posts, own: false, age, most }, now).await?;
+    let mut posts = model::posts(&got.body);
+    posts.sort_by_key(|post| ids.iter().position(|id| *id == post.id));
+    Ok((posts, got))
+}
+
 /// `get_me`.
 pub async fn get_me(state: &State, age: u64, now: DateTime<Utc>) -> Result<Value, Failure> {
     let ready = credentials::ready(state, now).await?;
@@ -263,6 +274,7 @@ pub async fn get_status(state: &State, now: DateTime<Utc>) -> Result<Value, Fail
         of.insert("frees".to_string(), json!(said(frees)));
     }
     of.insert("queued".to_string(), json!(crate::queue::count(instance).await?));
+    of.insert("for_you".to_string(), json!(crate::gather::scrolled(instance).await?));
     Ok(Value::Object(of))
 }
 
@@ -301,7 +313,7 @@ mod tests {
         block_on(async {
             let Some((state, fake)) = faked("read_unset").await else { return };
             assert!(get_me(&state, 900, at(0)).await.expect_err("not set up").to_string().contains("X is not set up"));
-            assert_eq!(get_status(&state, at(0)).await.expect("the status"), json!({ "set_up": false, "missing": ["the X App: no client id and secret are registered for this image", "the account: no X account is signed in for this agent"], "quota": 1.0, "spent": 0.0, "left": 1.0, "queued": 0 }));
+            assert_eq!(get_status(&state, at(0)).await.expect("the status"), json!({ "set_up": false, "missing": ["the X App: no client id and secret are registered for this image", "the account: no X account is signed in for this agent"], "quota": 1.0, "spent": 0.0, "left": 1.0, "queued": 0, "for_you": 0 }));
             assert_eq!(fake.count(), 0);
         });
     }
@@ -331,7 +343,7 @@ mod tests {
             // A post X does not have.
             fake.answer(200, json!({ "errors": [{ "title": "Not Found Error", "detail": "Could not find tweet with id: [2]." }] }));
             assert!(get_post(&state, "2", 900, at(57_600)).await.expect_err("no post").to_string().contains("X has no post 2"));
-            assert_eq!(get_status(&state, at(57_600)).await.expect("the status"), json!({ "set_up": true, "account": "alice", "quota": 1.0, "spent": 0.03, "left": 0.97, "frees": "2027-01-16T08:00:00Z", "queued": 0 }));
+            assert_eq!(get_status(&state, at(57_600)).await.expect("the status"), json!({ "set_up": true, "account": "alice", "quota": 1.0, "spent": 0.03, "left": 0.97, "frees": "2027-01-16T08:00:00Z", "queued": 0, "for_you": 0 }));
         });
     }
 

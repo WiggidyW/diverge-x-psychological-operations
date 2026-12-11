@@ -43,8 +43,9 @@ was read from X's pricing page on 2026-12-11.
   does today.
 - **What survives a ranking is put in the agent's queue**, and the
   call that ran the pipeline answers how many posts that is.
-- **Discord, Twitch, the For You feed and Python expressions are not
-  carried over.**
+- **The For You feed is a source**, of what a person scrolled past,
+  once something shows a person X and keeps what went by.
+- **Discord, Twitch and Python expressions are not carried over.**
 
 ## 2. What the old plugin is
 
@@ -165,6 +166,7 @@ tool, and it delivers to that agent.
 | `search` | X's recent search, the last seven days, for `query` |
 | `timeline` | the account's home timeline, newest first |
 | `mentions` | posts that mention the account |
+| `for_you` | the posts a person scrolled past in X's For You feed |
 
 - **Each source reads `max_posts` at most**, 100 where absent and 500
   at most, and may carry a `filter`: least and most likes, reposts,
@@ -179,6 +181,24 @@ tool, and it delivers to that agent.
   the quota would not cover the next page. The run goes on with what
   it gathered, and its outcome says so.
 - **X's limits are kept.** Where X says to wait, the run waits.
+
+### The For You feed
+
+X's API does not give the For You feed. A person sees it at x.com,
+in a browser, signed in.
+
+- **Whatever shows the person X keeps what they scrolled past**: the
+  id of each post that went by, in this tool's database, table
+  `for_you`. That is the frontend's work, and is
+  [later](#12-what-comes-later). The tool makes the table and reads
+  it.
+- **A `for_you` source takes the oldest that wait**, `max_posts` at
+  most, reads those posts through the API, paid for and cached as any
+  read is, and clears what it took, whatever came of it.
+- **Where nobody has scrolled, it gives nothing.** A run waits for
+  nobody. The old plugin opened the browser as the psyop ran, and
+  held the run until a person closed it.
+- **`get_status` says how many wait.**
 
 ### Running
 
@@ -397,7 +417,7 @@ X's pricing page stated them on 2026-12-11:
 | Where | What |
 |---|---|
 | The image's database | the X App's client id and secret, the cache, and which posts and users X charged the App for in the current UTC day |
-| This tool's database | the account and its tokens, the psyops and how each last ran, the queue, what each psyop delivered, what a failed stage was given, what was done to which post and user, and what was spent in the last 24 hours |
+| This tool's database | the account and its tokens, the psyops and how each last ran, the queue, what each psyop delivered, what a failed stage was given, what was done to which post and user, what was spent in the last 24 hours, and the posts a person scrolled past that no psyop has taken |
 | Memory | the runs in progress |
 
 - **A container that stops loses nothing but a run in progress**, which
@@ -435,7 +455,7 @@ X's pricing page stated them on 2026-12-11:
 | Stages score through ObjectiveAI functions and profiles | Through a structured decision to one agent |
 | A Swiss-system strategy, drawn by ObjectiveAI | `rank`, with `pool` and `rounds`, drawn here |
 | Python in filters, sorts and caps | Not carried over |
-| The For You feed, saved by hand in the browser | Not carried over |
+| The For You feed, scrolled in a browser the psyop opens and waits on | A `for_you` source of what a person scrolled past, which waits for nobody |
 | Discord and Twitch | Not carried over |
 | A reply X refused, posted by hand in the browser | An error |
 | A quota of tool calls for each hour | A quota of dollars for any 24 hours |
@@ -448,6 +468,9 @@ X's pricing page stated them on 2026-12-11:
 - **The frontend**, where a person registers the X App and signs the
   account in. It writes the two tables the tool reads. Until it is
   built, something else must.
+- **A browser in the frontend**, where a person scrolls X's For You
+  feed, and the ids of the posts that go by are written to the
+  `for_you` table.
 - **Asking a person**, with a request that links to the frontend, when
   a tool lacks its X App or its account.
 - **Writes a person approves**, and a reply X refused that a person

@@ -19,6 +19,14 @@
 //!    them.
 //! 7. **A post is taken once**, from the first place it has in that
 //!    order, and never one the psyop delivered before.
+//! 8. **The For You source reads what a person scrolled past.** X's
+//!    API does not give that feed. The ids of the posts a person saw
+//!    in it are put in the instance's table `for_you` by whatever
+//!    shows the person X, which is not this program. The source takes
+//!    the oldest of them, `max_posts` at most, reads those posts
+//!    through the API, as any read is made, and clears what it took.
+//!    Where nobody has scrolled, it gives nothing, and waits for
+//!    nobody.
 
 use std::cmp::Reverse;
 use std::collections::HashSet;
@@ -75,6 +83,52 @@ pub fn sorted(posts: &mut [Post], sort: Sort) {
     }
 }
 
+/// How many posts a person scrolled past wait for a psyop to take
+/// them: rule 8.
+pub async fn scrolled(instance: &PgPool) -> Result<u64, String> {
+    let count: i64 = sqlx::query("select count(*) as scrolled from for_you").fetch_one(instance).await.map_err(failed)?.try_get("scrolled").map_err(failed)?;
+    Ok(u64::try_from(count).unwrap_or_default())
+}
+
+/// Ask, and where X says to wait, wait and ask again: rule 3.
+async fn patient<T, A: Future<Output = Result<T, Failure>>>(ask: impl Fn() -> A) -> Result<T, Failure> {
+    loop {
+        match ask().await {
+            Err(Failure::Wait { until }) => tokio::time::sleep(until.map_or(WAIT, |until| (until - Utc::now()).to_std().unwrap_or_default())).await,
+            other => return other,
+        }
+    }
+}
+
+/// What the For You source gives: rule 8, and rules 2 to 5 as of any
+/// source.
+async fn for_you(state: &State, ready: &Ready, source: &Source, cost: &mut Mills, stopped: &mut Option<String>, now: DateTime<Utc>) -> Result<Vec<Post>, Failure> {
+    let instance = state.store.instance(&state.client).await?;
+    let most = i64::try_from(source.max_posts.unwrap_or(POSTS)).unwrap_or(i64::MAX);
+    let rows = sqlx::query("select post_id from for_you order by seen, post_id limit $1").bind(most).fetch_all(instance).await.map_err(failed)?;
+    let scrolled: Vec<String> = rows.iter().map(|row| row.try_get("post_id").map_err(failed)).collect::<Result<_, _>>()?;
+    let mut kept = Vec::new();
+    for taken in scrolled.chunks(100) {
+        // What is no post's id is taken, and asked of nobody.
+        let ids: Vec<&str> = taken.iter().map(String::as_str).filter(|id| read::post_id(id).is_ok()).collect();
+        if !ids.is_empty() {
+            let (posts, got) = match patient(|| read::batch(state, ready, "run_psyop", &ids, cache::USUAL, now)).await {
+                Ok(batch) => batch,
+                Err(Failure::Quota(why)) => {
+                    *stopped = Some(why);
+                    break;
+                }
+                Err(other) => return Err(other),
+            };
+            *cost += got.cost;
+            kept.extend(posts.into_iter().filter(|post| source.filter.as_ref().is_none_or(|filter| passes(filter, post, now))));
+        }
+        // Taken once: a post X no longer has is not asked for again.
+        sqlx::query("delete from for_you where post_id = any($1)").bind(taken).execute(instance).await.map_err(failed)?;
+    }
+    Ok(kept)
+}
+
 /// What one source gives: rules 1 to 5. `stopped` is set where the
 /// quota ended it.
 async fn source(state: &State, ready: &Ready, source: &Source, cost: &mut Mills, stopped: &mut Option<String>, now: DateTime<Utc>) -> Result<Vec<Post>, Failure> {
@@ -82,19 +136,14 @@ async fn source(state: &State, ready: &Ready, source: &Source, cost: &mut Mills,
         SourceType::Search => Posts::Search(source.query.as_deref().unwrap_or_default()),
         SourceType::Timeline => Posts::Timeline,
         SourceType::Mentions => Posts::Mentions,
+        SourceType::ForYou => return for_you(state, ready, source, cost, stopped, now).await,
     };
     let most = usize::try_from(source.max_posts.unwrap_or(POSTS)).unwrap_or(usize::MAX);
     let (mut read, mut kept, mut after) = (0, Vec::new(), None::<String>);
     while read < most {
         // No fewer than X gives a page of, and no more than a page holds.
         let count = u64::try_from(most - read).unwrap_or(read::MOST).clamp(list.least(), read::MOST);
-        let page = loop {
-            match read::page(state, ready, "run_psyop", list, Paging { count, after: after.as_deref(), age: cache::USUAL }, now).await {
-                // Rule 3.
-                Err(Failure::Wait { until }) => tokio::time::sleep(until.map_or(WAIT, |until| (until - Utc::now()).to_std().unwrap_or_default())).await,
-                other => break other,
-            }
-        };
+        let page = patient(|| read::page(state, ready, "run_psyop", list, Paging { count, after: after.as_deref(), age: cache::USUAL }, now)).await;
         let (posts, next, got) = match page {
             Ok(page) => page,
             // Rule 2.
@@ -217,6 +266,34 @@ mod tests {
             // Rule 1: again inside 15 minutes, it is all from the cache.
             let again = gather(&state, &ready, "eth", &it, at(60)).await.expect("gathered");
             assert_eq!((again.posts.len(), again.cost, fake.count()), (3, 0, 3));
+        });
+    }
+
+    #[test]
+    fn the_for_you_source_takes_what_a_person_scrolled_past() {
+        block_on(async {
+            let Some((state, fake)) = faked("gather_for_you").await else { return };
+            seed(&state, true, Some(at(172_800))).await;
+            let ready = credentials::ready(&state, at(0)).await.expect("ready");
+            let instance = state.store.instance(&state.client).await.expect("the database");
+            let it = psyop(json!({ "sources": [{ "type": "for_you", "max_posts": 3, "filter": { "min_likes": 1 } }] }));
+            // Rule 8: nobody has scrolled, so there is nothing, and X is asked nothing.
+            let nothing = gather(&state, &ready, "fy", &it, at(0)).await.expect("gathered");
+            assert_eq!((nothing.posts.len(), nothing.cost, fake.count(), scrolled(instance).await), (0, 0, 0, Ok(0)));
+            // A person scrolled past four posts, and something that is no id.
+            sqlx::query("insert into for_you (post_id, seen) values ('31', $1), ('32', $2), ('not-an-id', $2), ('33', $3), ('34', $4)").bind(at(1)).bind(at(2)).bind(at(3)).bind(at(4)).execute(instance).await.expect("scrolled");
+            assert_eq!(scrolled(instance).await, Ok(5));
+            // X has two of the first three it is asked for, and gives them out of order.
+            fake.answer(200, answered(&[("32", "8", "b", 0), ("31", "7", "a", 4)], None));
+            let gathered = gather(&state, &ready, "fy", &it, at(10)).await.expect("gathered");
+            // The oldest three are taken, the one that is no id among them, and the filter kept one.
+            assert_eq!((gathered.posts.iter().map(|post| post.id.as_str()).collect::<Vec<_>>(), gathered.cost), (vec!["31"], 30));
+            assert_eq!(fake.calls(), [format!("GET {}", calls::posts(&["31", "32"]))]);
+            // What was taken is cleared, whatever came of it, and the rest waits.
+            assert_eq!(scrolled(instance).await, Ok(2));
+            fake.answer(200, answered(&[("33", "7", "c", 2), ("34", "7", "d", 2)], None));
+            let rest = gather(&state, &ready, "fy", &it, at(20)).await.expect("gathered");
+            assert_eq!((rest.posts.iter().map(|post| post.id.as_str()).collect::<Vec<_>>(), scrolled(instance).await), (vec!["33", "34"], Ok(0)));
         });
     }
 

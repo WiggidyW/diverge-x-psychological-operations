@@ -15,8 +15,11 @@
 //! 1. **Every table is made on first use**, by whichever tool comes
 //!    first. Two that come at once may collide in making one, so each
 //!    is tried again.
-//! 2. **Two tables are read here and filled elsewhere**: `x_app` and
-//!    `x_account`. See [`credentials`](crate::credentials).
+//! 2. **Three tables are read here and filled elsewhere**: `x_app` and
+//!    `x_account`, which are what X is called with, and `for_you`,
+//!    which is what a person scrolled past. See
+//!    [`credentials`](crate::credentials) and
+//!    [`gather`](crate::gather).
 //! 3. **A new release of the image begins with both databases
 //!    empty.** The daemon keeps an image's database for its digest,
 //!    and an agent's tool's for a template made of that digest.
@@ -30,7 +33,7 @@ use tokio::sync::OnceCell;
 const ENSURED: u32 = 3;
 
 /// The instance's tables.
-const INSTANCE: [&str; 8] = [
+const INSTANCE: [&str; 9] = [
     // The account: one row at most.
     "create table if not exists x_account (one boolean primary key default true check (one), user_id text not null, handle text not null, access_token text not null, refresh_token text, expires_at timestamptz not null, scope text not null default '', saved_at timestamptz not null default now())",
     // What was spent, each with when and by which call.
@@ -46,6 +49,9 @@ const INSTANCE: [&str; 8] = [
     // The queue, in the order posts came.
     "create table if not exists queue (place bigserial primary key, post_id text not null unique, score double precision not null, psyop text not null, message text, queued timestamptz not null)",
     "create index if not exists delivered_psyop on delivered (psyop)",
+    // The posts a person scrolled past in X's For You feed, by id,
+    // which no psyop has taken yet. Filled elsewhere: rule 2.
+    "create table if not exists for_you (post_id text primary key, seen timestamptz not null default now())",
 ];
 
 /// The image's tables.
