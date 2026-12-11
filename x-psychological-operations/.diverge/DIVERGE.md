@@ -545,6 +545,7 @@ browser is at is the tool's mode:
 | **Account** | there is an X App, and this agent has no account, or its sign-in lapsed | x.com, in the agent's profile | the person has approved the app, and clicks Done |
 | **Idle** | neither is needed | x.com's home, in the agent's profile | never |
 | **Scroll** | idle, and a psyop's gather waits for posts from For You | the same as idle | enough posts are saved, or the gather's time runs out |
+| **Deliver** | idle, replies or quotes wait in the write queue, their timer has run out, and no gather is scrolled for | the front one's page on X | a person has posted them all, or a gather's scroll takes its place |
 
 Idle, there is no panel: the frontend is X, signed in as the agent's
 account, for a person to use as they like.
@@ -689,6 +690,8 @@ more table, for as long as a gather takes.
 | `get_status` | whether X is set up, what was spent, what is left, what calls that run now hold of it, how many posts are queued, how many posts are saved from For You |
 | `read_queue` | the posts in the queue |
 | `mark_handled` | removes posts from the queue |
+| `list_write_queue` | the replies and quotes X would not take, which wait for a person to post |
+| `remove_from_write_queue` | withdraws one of them |
 | `set_psyop` | makes a psyop, or replaces one |
 | `get_psyop` | a psyop, and how it last ran |
 | `list_psyops` | the psyops |
@@ -788,7 +791,9 @@ stated it on 2026-12-11.
 - **Text is 1 to 280 characters.** One that holds a link, which is
   anything X would make one of, costs what X charges a post "with a
   URL".
-- **A write X refuses is an error**, with X's reason.
+- **A write X refuses is an error**, with X's reason, save a reply or
+  a quote X refuses for the conversation's sake: that one is kept for
+  a person to post. See [the write queue](#the-write-queue).
 
 ## Psyops
 
@@ -973,8 +978,74 @@ while it waits.
   scroll mode, the call is an error that says how many were saved of
   how many, nothing is kept, and nothing was paid.
 - **One psyop is scrolled for at a time**: the tool has one browser.
+  Another's gather waits in line, in the order they were called, until
+  the gather before it has ended. Its `timeout_seconds` runs from its
+  call: one still in line when it runs out is an error, and nobody was
+  asked for it. While it waits it holds its `max_cost`.
 - **No tab is checked.** What a person saves is what is collected,
   whichever page of X they are at.
+
+## The write queue
+
+X's API refuses a reply or a quote where the account has not been
+mentioned and is no part of the conversation. X's own site refuses the
+same account nothing of the kind. So what the API refuses that way is
+kept, and a person posts it by hand, as the agent's account, in the
+frontend.
+
+```json
+{ "queued": true, "write_queue_id": 7, "why": "Forbidden: You are not allowed because you have not been mentioned or are not part of the conversation thread.", "cost": 0, "left": 0.97 }
+```
+
+- **Only that refusal is kept**: X's status 403, with a reason that
+  holds `not allowed because`. Any other refusal is an error, as any
+  write's is.
+- **`reply_to_post` and `quote_post` answer `queued`**, with what
+  names the post in the write queue and X's reason. It costs nothing.
+- **What waits counts as done.** A second reply to that post is
+  refused while one waits, and after a person has posted it.
+- **`list_write_queue` lists what waits**, the oldest first, and
+  **`remove_from_write_queue` withdraws one**, after which the agent
+  may reply to, or quote, that post again.
+- **100 wait at most.** One past that is an error, with X's reason.
+- **The agent is told nothing when a person posts one.** It is listed
+  no longer.
+
+### When a person is asked
+
+- **A timer of 5 minutes begins when a post joins the write queue**,
+  and begins again with each one that joins after it. So an agent in
+  the middle of many replies has people asked once, when it is done.
+- **When the timer has run out, the tool is in delivery mode**: a
+  request stands, of whoever the template's `requests` reach, with a
+  link to the frontend. It is made again 3 seconds after someone
+  answers it, while posts wait.
+- **The timer is kept in the database.** The tool is `lazy`, and is
+  often stopped before 5 minutes have passed: it reads the timer when
+  it next starts, and asks at once where it has run out.
+- **Delivery mode is the least of the modes.** It begins only where
+  the tool is idle and no gather is scrolled for or waits in line to
+  be. A gather that needs a person to scroll takes its place, and so
+  does a sign-in that lapsed: the request is withdrawn, and the timer
+  begins again for what is left.
+- **A post that joins while a person is delivering just joins**, and
+  begins no timer.
+- **While the request stands, the tool is kept running**, as the
+  daemon keeps any tool whose request is open.
+
+### What a person does
+
+- **The browser is at the front post's own page on X**, the oldest
+  that waits.
+- **The panel says whether it is a reply or a quote**, holds its text
+  with a **Copy** button, and the steps: click Reply, or Repost and
+  then Quote; paste; post.
+- **The person clicks Posted**, the post leaves the write queue, and
+  the browser goes to the next one's page. Nothing is detected, and
+  the tool types nothing into X.
+- **There is no other button.** One a person cannot post stays in
+  front until the agent withdraws it.
+- **When none is left, the panel goes**, and the frontend is X again.
 
 ## The queue
 
@@ -989,7 +1060,7 @@ while it waits.
 | Where | What |
 |---|---|
 | The image's database | the X App, the cache, and which posts and users X charged the App for today |
-| The instance's database | the account and its tokens, what was spent in the last 24 hours, what was done to which post and user, the psyops and how each last ran, what a failed stage was given, what each psyop delivered, the queue, and the posts a person scrolled past that no psyop has taken |
+| The instance's database | the account and its tokens, what was spent in the last 24 hours, what was done to which post and user, the write queue and its timer, the psyops and how each last ran, what a failed stage was given, what each psyop delivered, the queue, and the posts a person scrolled past that no psyop has taken |
 
 What was done to which post, and what each psyop delivered, are kept
 without end: each is an id a row, and the second goes with its psyop.

@@ -56,8 +56,8 @@ tool answers it from its cache.
 | `list_bookmarks` | `count`, `after`, `max_age_seconds` (optional) | `0.005` for each post, `0.010` for each author | This account's bookmarked posts. |
 | `open_attachment` | `post_id` (text); `url` (text); `max_age_seconds` (optional) | what `get_post` of the post costs | A picture or a video of a post, as content the agent sees. `url` is one `get_post` answered for that post. Of a video, the smallest version. It is fetched from its address, which X does not charge for, and is not cached. |
 | `create_post` | `text` (text, 280 characters at most) | `0.015`, or `0.200` where `text` holds a link | Posts, and answers the post's id. |
-| `reply_to_post` | `post_id` (text); `text` (text, 280 at most) | `0.015`, or `0.200` where `text` holds a link | Replies to a post, once. |
-| `quote_post` | `post_id` (text); `text` (text, 280 at most) | `0.015`, or `0.200` where `text` holds a link | Quotes a post, once, and not one this account reposted. |
+| `reply_to_post` | `post_id` (text); `text` (text, 280 at most) | `0.015`, or `0.200` where `text` holds a link | Replies to a post, once. Queued for a person where X refuses it for the conversation's sake. |
+| `quote_post` | `post_id` (text); `text` (text, 280 at most) | `0.015`, or `0.200` where `text` holds a link | Quotes a post, once, and not one this account reposted. Queued for a person where X refuses it for the conversation's sake. |
 | `like_post` | `post_id` (text) | `0.015` | Likes a post, once. |
 | `repost_post` | `post_id` (text) | `0.015` | Reposts a post, once, and not one this account quoted. |
 | `bookmark_post` | `post_id` (text) | `0.005` | Bookmarks a post. |
@@ -68,6 +68,11 @@ tool answers it from its cache.
   spent.
 - **A write X refuses is an error**, with X's reason, and costs
   nothing.
+- **A reply or a quote X refuses because the account is no part of
+  the conversation is kept for a person to post by hand**, in the
+  write queue. The call answers `queued`, its `write_queue_id` and X's
+  reason, costs nothing, and the post counts as done. People are asked
+  5 minutes after the last one joined.
 - **A write that names a user** looks the user up by its handle first,
   which is a read, cached as any is.
 
@@ -93,9 +98,11 @@ These are the tool's own: its status, the queue, and the psyops.
 
 | Tool | Arguments | Details |
 |---|---|---|
-| `get_status` | none | Whether X is set up, and what is missing where it is not; the account, by its handle; the quota, what was spent in the last 24 hours, what is left, what calls that run now hold of it (`held`), and when the oldest of that spending leaves the 24 hours; how many posts are in the queue; how many posts a person scrolled past in For You wait for a psyop to take them. |
+| `get_status` | none | Whether X is set up, and what is missing where it is not; the account, by its handle; the quota, what was spent in the last 24 hours, what is left, what calls that run now hold of it (`held`), and when the oldest of that spending leaves the 24 hours; how many posts are in the queue; how many replies and quotes wait in the write queue; how many posts a person scrolled past in For You wait for a psyop to take them. |
 | `read_queue` | `after`, `before`, `count` (optional) | The posts in this agent's queue, in the order they came: each with its `post_id`, its `score`, the `psyop` that delivered it, that psyop's `message`, and when it was queued. Reading removes nothing. |
 | `mark_handled` | `post_ids` (list of text) | Removes posts from the queue. All of them or none: one that is not in the queue is an error that names it. |
+| `list_write_queue` | `after`, `before`, `count` (optional) | The replies and quotes X would not take through its API, which wait for a person to post them by hand as this agent's account, the oldest first: each with its `id`, its `kind`, the `post_id` it replies to or quotes, its `text`, X's reason, and when it was queued. One a person has posted is listed no longer. |
+| `remove_from_write_queue` | `id` (number) | Withdraws one from the write queue. No person is asked to post it, and the agent may reply to, or quote, that post again. One that is not there is an error. |
 | `set_psyop` | `name` (text, 1 to 100 characters); `psyop` (object: `sources`, `sort`, `stages`, `message`) | Makes a psyop, or replaces the one of that name, which keeps what it delivered. Refused, with why, where it has no source, a stage names an agent that is no ranker, or a number is out of range. |
 | `get_psyop` | `name` (text) | A psyop as it was set, the most one run of it can cost, whether a step of it runs now, the progress of a run that is begun (the next stage, and how many posts wait for it), when it last ran, and how that ended. |
 | `list_psyops` | `after`, `before`, `count` (optional) | The psyops, by name: each with when it last ran and how that ended. |

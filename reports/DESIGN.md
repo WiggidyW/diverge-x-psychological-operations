@@ -363,8 +363,17 @@ an unfollow.
   quote or repost; one follow of a user, which an unfollow frees. A
   repeat is refused before anything is spent.
 - **Text is 280 characters at most.**
-- **A write X refuses is an error**, with X's reason. A reply X
-  refuses for the conversation's rules is one of them.
+- **A write X refuses is an error**, with X's reason, save one.
+- **A reply or a quote X refuses for the conversation's rules is kept
+  for a person to post**, in the write queue: X's status 403, with a
+  reason that holds `not allowed because`, which is what the old
+  plugin matched. The call answers that it is queued, at no cost, and
+  the post counts as done. The agent lists what waits, and may
+  withdraw one.
+- **People are asked 5 minutes after the last one joined**, so that an
+  agent in the middle of many replies has them asked once. The timer
+  is kept in the database, since a lazy tool is often stopped before
+  it runs out, and is read when the tool next starts.
 
 ### The cache
 
@@ -498,7 +507,7 @@ X's pricing page stated them on 2026-12-11:
 | Python in filters, sorts and caps | Not carried over |
 | The For You feed, saved by hand in a browser the psyop opens and waits on until it is closed | The same Save, in the frontend's browser, which a gather waits on until enough is saved |
 | Discord and Twitch | Not carried over |
-| A reply X refused, posted by hand in the browser | An error |
+| A reply X refused, posted by hand in a browser a person starts with a command, which follows them through X's page and detects the post | The same queue, delivered in the frontend when a timer runs out: the post's page, a Copy button, and Posted, with nothing detected |
 | A quota of tool calls for each hour | A quota of dollars for any 24 hours |
 | Psyops run on their intervals | A psyop runs when its agent runs it |
 | No waiting when X limits | A read says until when, and a pipeline waits |
@@ -510,12 +519,23 @@ The frontend is a browser, in the tool's container, shown in the page
 through VNC, with a draggable panel over it. It is built, and the
 image's document states it in full. In short:
 
-- **A tool is in one of three modes.** With no X App in the image, and
+- **A tool is in one of five modes.** With no X App in the image, and
   holding the image's lock, it is in **X App** mode: the browser is
   X's developer console, in a profile of its own. With an App and no
   account, it is in **Account** mode: the browser is x.com, in the
   agent's profile. Otherwise it is **idle**, and the browser is X,
   signed in as the agent's account, for a person to use.
+- **Two modes are an idle tool's.** In **Scroll** mode a psyop's
+  gather waits for a person to save posts from For You. In **Deliver**
+  mode people are asked to post what waits in the write queue: the
+  browser is at the front post's page, and the panel holds its text,
+  a Copy button and one button, Posted.
+- **The modes have an order**: the X App and the account, then
+  Scroll, then Deliver, then idle. A higher one takes a lower one's
+  place: a gather's scroll cuts a delivery off, and the delivery's
+  timer begins again for what is left.
+- **One psyop is scrolled for at a time**, and another's gather waits
+  in line until the one before it has ended.
 - **A request stands while a mode asks for something**, as the grok
   bot's does: made again 3 seconds after someone answers it, and
   withdrawn when the thing is saved.
@@ -533,11 +553,6 @@ image's document states it in full. In short:
   same container.
 - **The browser runs only while a person has the frontend open**, and
   the agent's sign-in at x.com is kept in its database between.
-
-### What comes later
-
-- **The replies a person posts by hand**: a reply X refuses through
-  its API, kept for a person to post in that browser.
 
 ## 13. Not known
 
