@@ -1,0 +1,186 @@
+//! A request made of people, through the daemon: made, heard, and
+//! withdrawn.
+//!
+//! The daemon keeps a request for exactly as long as the scope that
+//! made it is open, and stores none. So a request stands for as long
+//! as its [`Standing`] is held.
+//!
+//! The rules:
+//!
+//! 1. **A request is one text block, of markdown**, made of everyone
+//!    the tool may ask. Who that reaches is the template's `requests`.
+//! 2. **It stands until someone answers it, it is withdrawn, or it is
+//!    over**: the daemon would not take it, it reached nobody, or it
+//!    was lost. What an answer says is not read.
+//! 3. **The link to the tool's frontend is Diverge's own**: it names
+//!    the tool by its dependency template and the agent it is of, and
+//!    names no daemon, so it is read against the daemon the request
+//!    came from.
+
+use diverge_sdk::container_proxy::inside::Client;
+use diverge_sdk::daemon::client::Cancel;
+use diverge_sdk::daemon::endpoints::requests::create;
+use diverge_sdk::daemon::link::{self, Link, Tab, Target};
+use futures_util::StreamExt as _;
+use rmcp::model::ContentBlock;
+
+use crate::daemon::Daemon;
+use crate::state::Own;
+
+/// How a request that stood came to stand no longer: rule 2.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ended {
+    /// Someone answered it.
+    Answered,
+    /// It is over, with no answer.
+    Over,
+}
+
+/// A request that stands: rule 2.
+pub enum Standing {
+    /// One the daemon holds: what it says of it, and what withdraws
+    /// it.
+    Daemon(create::client::execute::ExecuteStream, Cancel),
+    /// One a test's fake holds.
+    #[cfg(test)]
+    Fake(tokio::sync::mpsc::UnboundedReceiver<Ended>, std::sync::Arc<fake::Fake>, usize),
+}
+
+/// Rule 3: the link to the tool's frontend, as text.
+pub fn frontend(own: &Own) -> Option<String> {
+    let agent = link::Agent { template: own.agent.template.clone(), index: own.agent.index };
+    Link::new(Target::DependencyTool { template: own.template.clone(), agent: Some(agent) }, Tab::Frontend).map(|link| link.to_string())
+}
+
+/// What requests are made through: the daemon, or in a test, a fake.
+#[derive(Default)]
+pub struct Asks {
+    /// The daemon, over the connection kept.
+    daemon: Daemon,
+    /// A fake, which a test plays the daemon's part through.
+    #[cfg(test)]
+    fake: Option<std::sync::Arc<fake::Fake>>,
+}
+
+impl Asks {
+    /// Rule 1: the request, made. Nothing where the daemon was not
+    /// reached, or would not open it.
+    pub async fn ask(&self, client: &Client, text: &str) -> Option<Standing> {
+        #[cfg(test)]
+        if let Some(fake) = &self.fake {
+            return fake.ask(text);
+        }
+        let request = create::client::request::Frame { request: vec![ContentBlock::text(text)], to: create::client::request::To::All, relay: None };
+        let opened = self
+            .daemon
+            .open(client, "the request", |handle| {
+                let request = request.clone();
+                async move { create::client::execute::execute(&handle, &request).await }
+            })
+            .await;
+        opened.ok().map(|(stream, cancel)| Standing::Daemon(stream, cancel))
+    }
+}
+
+/// Rule 2: a request's end, waited for.
+pub async fn heard(standing: &mut Standing) -> Ended {
+    match standing {
+        Standing::Daemon(stream, _) => loop {
+            match stream.next().await {
+                Some(Ok(create::server::response::Frame::Created(_) | create::server::response::Frame::Delivered(_))) => {}
+                Some(Ok(create::server::response::Frame::Responded(_))) => return Ended::Answered,
+                _ => return Ended::Over,
+            }
+        },
+        #[cfg(test)]
+        Standing::Fake(events, _, _) => events.recv().await.unwrap_or(Ended::Over),
+    }
+}
+
+/// Rule 2: a request, withdrawn.
+pub async fn withdraw(standing: Standing) {
+    match standing {
+        Standing::Daemon(_, cancel) => {
+            let _ = cancel.cancel().await;
+        }
+        #[cfg(test)]
+        Standing::Fake(_, fake, at) => fake.made.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[at].withdrawn = true,
+    }
+}
+
+/// The daemon's part, played by a test.
+#[cfg(test)]
+pub mod fake {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    use tokio::sync::mpsc;
+
+    use super::*;
+
+    /// One request the fake was asked to make.
+    pub struct Made {
+        /// Its text.
+        pub text: String,
+        /// Where the test says how it ends.
+        pub ends: mpsc::UnboundedSender<Ended>,
+        /// Whether it was withdrawn.
+        pub withdrawn: bool,
+    }
+
+    /// A daemon that makes every request, unless told to take none,
+    /// and ends each only as the test says.
+    #[derive(Default)]
+    pub struct Fake {
+        /// Every request made, in order.
+        pub made: Mutex<Vec<Made>>,
+        /// Whether the daemon takes no request.
+        pub refusing: AtomicBool,
+    }
+
+    impl Fake {
+        /// A request, made or not.
+        pub fn ask(self: &Arc<Fake>, text: &str) -> Option<Standing> {
+            if self.refusing.load(Ordering::SeqCst) {
+                return None;
+            }
+            let (ends, events) = mpsc::unbounded_channel();
+            let mut made = self.made.lock().unwrap_or_else(PoisonError::into_inner);
+            made.push(Made { text: text.to_string(), ends, withdrawn: false });
+            Some(Standing::Fake(events, Arc::clone(self), made.len() - 1))
+        }
+
+        /// The texts of the requests made so far.
+        pub fn texts(&self) -> Vec<String> {
+            self.made.lock().unwrap_or_else(PoisonError::into_inner).iter().map(|made| made.text.clone()).collect()
+        }
+
+        /// End the request made `at`th.
+        pub fn end(&self, at: usize, ended: Ended) {
+            let _ = self.made.lock().unwrap_or_else(PoisonError::into_inner)[at].ends.send(ended);
+        }
+
+        /// Whether the request made `at`th was withdrawn.
+        pub fn withdrawn(&self, at: usize) -> bool {
+            self.made.lock().unwrap_or_else(PoisonError::into_inner)[at].withdrawn
+        }
+    }
+
+    impl Asks {
+        /// What asks through `fake`, and no daemon.
+        pub fn of(fake: Arc<Fake>) -> Asks {
+            Asks { daemon: Daemon::default(), fake: Some(fake) }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_link_names_the_tool_by_its_template_and_its_agent() {
+        let own = Own { agent: serde_json::from_value(serde_json::json!({ "template": "9f2c", "index": 3, "name": "alice" })).expect("an agent"), template: "77aa".to_string(), rankers: serde_json::from_value(serde_json::json!("any")).expect("a reach"), quota: 1000 };
+        assert_eq!(frontend(&own).as_deref(), Some("diverge://dependency-tools/77aa/9f2c/3/frontend"));
+    }
+}

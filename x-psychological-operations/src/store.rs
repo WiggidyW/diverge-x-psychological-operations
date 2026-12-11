@@ -35,7 +35,7 @@ const ENSURED: u32 = 3;
 /// The instance's tables.
 const INSTANCE: [&str; 9] = [
     // The account: one row at most.
-    "create table if not exists x_account (one boolean primary key default true check (one), user_id text not null, handle text not null, access_token text not null, refresh_token text, expires_at timestamptz not null, scope text not null default '', saved_at timestamptz not null default now())",
+    "create table if not exists x_account (one boolean primary key default true check (one), user_id text not null, handle text not null, access_token text not null, refresh_token text, expires_at timestamptz not null, scope text not null default '', lapsed boolean not null default false, saved_at timestamptz not null default now())",
     // What was spent, each with when and by which call.
     "create table if not exists x_spent (at timestamptz not null, call text not null, mills bigint not null)",
     "create index if not exists x_spent_at on x_spent (at)",
@@ -110,6 +110,12 @@ impl Store {
     #[cfg(test)]
     pub fn beside(&self, instance: String) -> Store {
         Store::at(instance, self.at.as_ref().expect("a test's store").1.clone())
+    }
+
+    /// Where the image's database is: what a connection of its own
+    /// to it is made with.
+    pub fn image_url(&self, client: &Client) -> String {
+        self.at.as_ref().map_or_else(|| client.postgres_url(Scope::Image), |(_, image)| image.clone())
     }
 
     /// This tool's own database.

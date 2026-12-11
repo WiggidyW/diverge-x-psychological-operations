@@ -1,7 +1,7 @@
 //! The arguments a tool of this image is made with: the `arguments` of
 //! its template.
 
-use diverge_sdk::shared::permission::agents;
+use diverge_sdk::shared::permission::{Grant, Reach, accounts, agents, dependency_tools, standalone_tools};
 use serde::{Deserialize, Serialize};
 
 // Every member is stated here and nowhere else: `--schema` prints this
@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 // silently ignored.
 
 /// The arguments a tool of this image is made with: who may rank for
-/// it, and how much it may spend.
+/// it, how much it may spend, and whom it may ask.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Arguments {
@@ -25,6 +25,64 @@ pub struct Arguments {
     /// dollars: more than 0. What a call costs is counted by X's price
     /// list, and a call the rest of this would not cover is refused.
     pub quota_usd: f64,
+    /// Whom the tool may ask to set it up: each a [`Request`]. While
+    /// the image has no X App, or the agent no X account, the tool
+    /// makes a request of whoever these reach, which links to its
+    /// frontend. With none, nobody is asked, and a person has to know
+    /// to open the frontend.
+    pub requests: Vec<Request>,
+}
+
+/// Some of the accounts, the agents, the standalone tools or the
+/// dependency tools a daemon has, that the tool may make a request of:
+/// a kind, and how far into it the tool reaches.
+///
+/// It is an object of one member, named for the kind, holding the
+/// daemon's own grant for it: `{"accounts": {"actions": ["request"],
+/// "within": "any"}}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Request {
+    /// Accounts: people, at their viewers.
+    Accounts(Over<Reach<accounts::Listed>>),
+    /// Agents.
+    Agents(Over<agents::Within>),
+    /// Standalone tools.
+    StandaloneTools(Over<standalone_tools::Within>),
+    /// Dependency tools.
+    DependencyTools(Over<dependency_tools::Within>),
+}
+
+/// What the tool may do over a kind, and how far it reaches.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(rename = "RequestOver{Within}")]
+pub struct Over<Within> {
+    /// What it may do: `["request"]`, and nothing else.
+    #[schemars(length(min = 1))]
+    pub actions: Vec<Action>,
+    /// How far it reaches, as the daemon's grant for the kind states
+    /// it: `"any"`, a list, or tags.
+    pub within: Within,
+}
+
+/// What the tool may do over those it may ask.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Action {
+    /// Make a request of them.
+    Request,
+}
+
+impl From<Request> for Grant {
+    fn from(request: Request) -> Grant {
+        match request {
+            Request::Accounts(over) => Grant::Accounts(accounts::Permission::Over { actions: over.actions.iter().map(|Action::Request| accounts::Over::Request).collect(), within: over.within }),
+            Request::Agents(over) => Grant::Agents(agents::Permission::Over { actions: over.actions.iter().map(|Action::Request| agents::Over::Request).collect(), within: over.within }),
+            Request::StandaloneTools(over) => Grant::StandaloneTools(standalone_tools::Permission::Over { actions: over.actions.iter().map(|Action::Request| standalone_tools::Over::Request).collect(), within: over.within }),
+            Request::DependencyTools(over) => Grant::DependencyTools(dependency_tools::Permission::Over { actions: over.actions.iter().map(|Action::Request| dependency_tools::Over::Request).collect(), within: over.within }),
+        }
+    }
 }
 
 /// A thousandth of a US dollar: what money is counted in.
@@ -50,20 +108,25 @@ mod tests {
 
     #[test]
     fn the_arguments_are_read() {
-        let arguments: Arguments = serde_json::from_str(r#"{"rankers":{"any_tags":["ranker"]},"quota_usd":2.5}"#).expect("the arguments");
+        let arguments: Arguments = serde_json::from_str(r#"{"rankers":{"any_tags":["ranker"]},"quota_usd":2.5,"requests":[{"accounts":{"actions":["request"],"within":"any"}},{"agents":{"actions":["request"],"within":{"any_tags":["oncall"]}}}]}"#).expect("the arguments");
+        let grants: Vec<Grant> = arguments.requests.iter().cloned().map(Grant::from).collect();
+        assert_eq!(serde_json::to_value(&grants).expect("JSON"), serde_json::json!([{ "accounts": { "actions": ["request"], "within": "any" } }, { "agents": { "actions": ["request"], "within": { "any_tags": ["oncall"] } } }]));
         assert_eq!(arguments.quota(), Ok(2500));
         assert_eq!(serde_json::to_value(&arguments.rankers).expect("JSON"), serde_json::json!({ "any_tags": ["ranker"] }));
-        assert_eq!(serde_json::from_str::<Arguments>(r#"{"rankers":"any","quota_usd":0.005}"#).expect("the arguments").quota(), Ok(5));
+        assert_eq!(serde_json::from_str::<Arguments>(r#"{"rankers":"any","quota_usd":0.005,"requests":[]}"#).expect("the arguments").quota(), Ok(5));
         // Each is required, and nothing else is taken.
-        assert!(serde_json::from_str::<Arguments>(r#"{"rankers":"any"}"#).is_err());
-        assert!(serde_json::from_str::<Arguments>(r#"{"quota_usd":1}"#).is_err());
-        assert!(serde_json::from_str::<Arguments>(r#"{"rankers":"any","quota_usd":1,"writes":"free"}"#).is_err());
+        assert!(serde_json::from_str::<Arguments>(r#"{"rankers":"any","requests":[]}"#).is_err());
+        assert!(serde_json::from_str::<Arguments>(r#"{"quota_usd":1,"requests":[]}"#).is_err());
+        assert!(serde_json::from_str::<Arguments>(r#"{"rankers":"any","quota_usd":1}"#).is_err());
+        assert!(serde_json::from_str::<Arguments>(r#"{"rankers":"any","quota_usd":1,"requests":[],"writes":"free"}"#).is_err());
+        // Only a request may be asked for.
+        assert!(serde_json::from_str::<Arguments>(r#"{"rankers":"any","quota_usd":1,"requests":[{"accounts":{"actions":["list"],"within":"any"}}]}"#).is_err());
     }
 
     #[test]
     fn a_quota_is_more_than_nothing() {
         for quota in ["0", "-1", "0.0001"] {
-            let arguments: Arguments = serde_json::from_str(&format!(r#"{{"rankers":"any","quota_usd":{quota}}}"#)).expect("the arguments");
+            let arguments: Arguments = serde_json::from_str(&format!(r#"{{"rankers":"any","quota_usd":{quota},"requests":[]}}"#)).expect("the arguments");
             assert!(arguments.quota().expect_err("refused").contains("from 0.001"), "{quota}");
         }
     }

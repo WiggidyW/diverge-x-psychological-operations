@@ -15,8 +15,9 @@
 //!    writes: an access token within [`EARLY`] seconds of its end is
 //!    renewed before it is used, with the App's credentials, and what
 //!    X answers is kept. One renewal at a time.
-//! 5. **A token X will not renew** leaves everything as it was, and
-//!    says the account must be signed in again.
+//! 5. **A token X will not renew** marks the account as lapsed, and
+//!    says it must be signed in again. Nothing else of it is changed,
+//!    and the [`gate`](crate::gate) asks a person for it again.
 
 use chrono::{DateTime, TimeDelta, Utc};
 use sqlx::{PgPool, Row as _};
@@ -50,6 +51,9 @@ pub struct Account {
     pub refresh_token: Option<String>,
     /// When the access token ends.
     pub expires_at: DateTime<Utc>,
+    /// Whether X refused to renew its token, so that it must be signed
+    /// in again.
+    pub lapsed: bool,
 }
 
 /// The X App and the account, with a token that has not ended.
@@ -69,7 +73,7 @@ pub async fn app(image: &PgPool) -> Result<Option<App>, String> {
 
 /// The account, where one is kept: rule 2.
 pub async fn account(instance: &PgPool) -> Result<Option<Account>, String> {
-    let row = sqlx::query("select user_id, handle, access_token, refresh_token, expires_at from x_account").fetch_optional(instance).await.map_err(failed)?;
+    let row = sqlx::query("select user_id, handle, access_token, refresh_token, expires_at, lapsed from x_account").fetch_optional(instance).await.map_err(failed)?;
     row.map(|row| {
         Ok(Account {
             user_id: row.try_get("user_id").map_err(failed)?,
@@ -77,6 +81,7 @@ pub async fn account(instance: &PgPool) -> Result<Option<Account>, String> {
             access_token: row.try_get("access_token").map_err(failed)?,
             refresh_token: row.try_get("refresh_token").map_err(failed)?,
             expires_at: row.try_get("expires_at").map_err(failed)?,
+            lapsed: row.try_get("lapsed").map_err(failed)?,
         })
     })
     .transpose()
@@ -89,8 +94,10 @@ pub fn missing(app: Option<&App>, account: Option<&Account>) -> Vec<&'static str
     if app.is_none() {
         missing.push("the X App: no client id and secret are registered for this image");
     }
-    if account.is_none() {
-        missing.push("the account: no X account is signed in for this agent");
+    match account {
+        None => missing.push("the account: no X account is signed in for this agent"),
+        Some(account) if account.lapsed => missing.push("the account: X would not renew its sign-in, and it must be signed in again"),
+        Some(_) => {}
     }
     missing
 }
@@ -101,9 +108,11 @@ pub async fn ready(state: &State, now: DateTime<Utc>) -> Result<Ready, Failure> 
     let instance = state.store.instance(&state.client).await?;
     let (app, account) = (app(image).await?, account(instance).await?);
     // Rule 3.
-    let (Some(app), Some(account)) = (app.clone(), account.clone()) else {
-        return Err(Failure::NotSetUp(format!("X is not set up. Missing: {}. This tool cannot set it up, and nothing an agent does will", missing(app.as_ref(), account.as_ref()).join("; "))));
-    };
+    let unset = || Failure::NotSetUp(format!("X is not set up. Missing: {}. A person sets it up in this tool's frontend, and has been asked to; nothing an agent does will", missing(app.as_ref(), account.as_ref()).join("; ")));
+    let (Some(app), Some(account)) = (app.clone(), account.clone()) else { return Err(unset()) };
+    if account.lapsed {
+        return Err(unset());
+    }
     let stale = |account: &Account| account.expires_at <= now + TimeDelta::seconds(EARLY);
     if !stale(&account) {
         return Ok(Ready { app, account });
@@ -121,7 +130,12 @@ pub async fn ready(state: &State, now: DateTime<Utc>) -> Result<Ready, Failure> 
     };
     let renewed = match state.x.renew(&app.client_id, &app.client_secret, refresh).await {
         Ok(renewed) => renewed,
-        Err(Failure::Refused { why, .. }) => return Err(Failure::NotSetUp(format!("{again}. X would not renew its token: {why}"))),
+        Err(Failure::Refused { why, .. }) => {
+            // The account is asked for again: see the gate.
+            sqlx::query("update x_account set lapsed = true").execute(instance).await.map_err(failed)?;
+            state.kick.notify_one();
+            return Err(Failure::NotSetUp(format!("{again}. X would not renew its token: {why}")));
+        }
         Err(other) => return Err(other),
     };
     let account = Account { access_token: renewed.access_token, refresh_token: renewed.refresh_token.or(account.refresh_token), expires_at: now + TimeDelta::seconds(renewed.expires_in), ..account };
@@ -190,12 +204,17 @@ mod tests {
             // A renewal that rotates no refresh token keeps the one there was.
             fake.answer(200, json!({ "access_token": "access-3", "expires_in": 60 }));
             assert_eq!(ready(&state, at(8000)).await.expect("renewed").account.refresh_token.as_deref(), Some("refresh-2"));
-            // Rule 5: nothing is cleared.
+            // Rule 5: it is marked, and nothing of it is cleared.
             fake.answer(400, json!({ "error": "invalid_request", "error_description": "Value passed for the token was invalid." }));
             let why = ready(&state, at(9000)).await.expect_err("refused").to_string();
             assert!(why.contains("must be signed in again") && why.contains("Value passed for the token was invalid"), "{why}");
             let instance = state.store.instance(&state.client).await.expect("the database");
-            assert_eq!(account(instance).await.expect("read").expect("there").access_token, "access-3");
+            let kept = account(instance).await.expect("read").expect("there");
+            assert_eq!((kept.access_token.as_str(), kept.lapsed), ("access-3", true));
+            // From then on X is not asked: the account is said to have lapsed.
+            let asked = fake.count();
+            assert!(ready(&state, at(9001)).await.expect_err("lapsed").to_string().contains("X would not renew its sign-in"));
+            assert_eq!(fake.count(), asked);
         });
     }
 }

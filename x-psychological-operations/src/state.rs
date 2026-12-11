@@ -3,12 +3,16 @@
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, OnceLock};
 
+use tokio::sync::{Notify, watch};
+
 use diverge_sdk::container_proxy::inside::Client;
 use diverge_sdk::daemon::key;
 use diverge_sdk::shared::permission::agents;
 
 use crate::arguments::Mills;
+use crate::asks::Asks;
 use crate::decisions::Decisions;
+use crate::gate::{Mode, Pace};
 use crate::store::Store;
 use crate::x::client::X;
 
@@ -17,6 +21,9 @@ use crate::x::client::X;
 pub struct Own {
     /// The agent it is of: the one whose X account this is.
     pub agent: key::Agent,
+    /// Its own dependency template, by id: what a link to its frontend
+    /// names it by.
+    pub template: String,
     /// The agents a psyop's stage may name.
     pub rankers: agents::Within,
     /// The most the agent may spend at X in any 24 hours.
@@ -37,6 +44,19 @@ pub struct State {
     pub decisions: Decisions,
     /// The psyops that run now, by name.
     pub running: Mutex<HashSet<String>>,
+    /// The daemon: requests made of people.
+    pub asks: Asks,
+    /// What the tool is doing about what it lacks: see the
+    /// [`gate`](crate::gate).
+    pub mode: watch::Sender<Mode>,
+    /// Told when something the tool lacked is saved, or its account
+    /// lapses, so that the gate looks at once.
+    pub kick: Notify,
+    /// How often the gate looks, and asks again.
+    pub pace: Pace,
+    /// The daemon's part in a test's requests, where a test plays it.
+    #[cfg(test)]
+    pub asking: Option<Arc<crate::asks::fake::Fake>>,
     /// The daemon's part in a test, where a test plays it.
     #[cfg(test)]
     pub ranking: Option<Arc<crate::decisions::fake::Fake>>,
@@ -57,6 +77,12 @@ impl State {
     #[cfg(test)]
     pub fn decisions_fake(&self) -> Arc<crate::decisions::fake::Fake> {
         self.ranking.clone().expect("a test's state")
+    }
+
+    /// The daemon's part in requests, which a test plays.
+    #[cfg(test)]
+    pub fn asks_fake(&self) -> Arc<crate::asks::fake::Fake> {
+        self.asking.clone().expect("a test's state")
     }
 }
 
@@ -79,7 +105,14 @@ pub fn block_on(test: impl Future<Output = ()>) {
 /// quota of one dollar.
 #[cfg(test)]
 fn own() -> Own {
-    Own { agent: serde_json::from_value(serde_json::json!({ "template": "9f2c", "index": 0, "name": "alice" })).expect("an agent"), rankers: serde_json::from_value(serde_json::json!({ "any_tags": ["ranker"] })).expect("a reach"), quota: 1000 }
+    Own { agent: serde_json::from_value(serde_json::json!({ "template": "9f2c", "index": 0, "name": "alice" })).expect("an agent"), template: "77aa".to_string(), rankers: serde_json::from_value(serde_json::json!({ "any_tags": ["ranker"] })).expect("a reach"), quota: 1000 }
+}
+
+/// A test's pace: what takes seconds takes hundredths of one.
+#[cfg(test)]
+fn quick() -> Pace {
+    use std::time::Duration;
+    Pace { every: Duration::from_millis(20), again: Duration::from_millis(30), later: Duration::from_millis(120) }
 }
 
 /// A tool for a test: X is a fake, which is answered beside it, and
@@ -91,7 +124,8 @@ pub async fn faked(what: &str) -> Option<(Shared, Arc<crate::x::client::fake::Fa
     let image = crate::store::fresh(&format!("{what}_image")).await?;
     let (fake, base) = crate::x::client::fake::started().await;
     let ranking = Arc::new(crate::decisions::fake::Fake::default());
-    let state = Arc::new(State { store: Store::at(instance, image), x: X::at(base), decisions: Decisions::of(ranking.clone()), ranking: Some(ranking), ..State::default() });
+    let asking = Arc::new(crate::asks::fake::Fake::default());
+    let state = Arc::new(State { store: Store::at(instance, image), x: X::at(base), decisions: Decisions::of(ranking.clone()), ranking: Some(ranking), asks: Asks::of(asking.clone()), asking: Some(asking), pace: quick(), ..State::default() });
     state.own.set(own()).expect("set once");
     Some((state, fake))
 }
@@ -101,7 +135,8 @@ pub async fn faked(what: &str) -> Option<(Shared, Arc<crate::x::client::fake::Fa
 #[cfg(test)]
 pub async fn beside(first: &State, what: &str) -> Shared {
     let instance = crate::store::fresh(&format!("{what}_instance")).await.expect("the server");
-    let state = Arc::new(State { store: first.store.beside(instance), x: X::at(first.x.base.clone()), ..State::default() });
+    let asking = Arc::new(crate::asks::fake::Fake::default());
+    let state = Arc::new(State { store: first.store.beside(instance), x: X::at(first.x.base.clone()), asks: Asks::of(asking.clone()), asking: Some(asking), pace: quick(), ..State::default() });
     state.own.set(own()).expect("set once");
     state
 }

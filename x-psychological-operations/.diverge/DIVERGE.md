@@ -6,7 +6,7 @@
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Arguments",
-    "description": "The arguments a tool of this image is made with: who may rank for\nit, and how much it may spend.",
+    "description": "The arguments a tool of this image is made with: who may rank for\nit, how much it may spend, and whom it may ask.",
     "type": "object",
     "properties": {
       "rankers": {
@@ -17,12 +17,20 @@
         "description": "The most the agent may spend at X in any 24 hours, in US\ndollars: more than 0. What a call costs is counted by X's price\nlist, and a call the rest of this would not cover is refused.",
         "type": "number",
         "format": "double"
+      },
+      "requests": {
+        "description": "Whom the tool may ask to set it up: each a [`Request`]. While\nthe image has no X App, or the agent no X account, the tool\nmakes a request of whoever these reach, which links to its\nfrontend. With none, nobody is asked, and a person has to know\nto open the frontend.",
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/Request"
+        }
       }
     },
     "additionalProperties": false,
     "required": [
       "rankers",
-      "quota_usd"
+      "quota_usd",
+      "requests"
     ],
     "$defs": {
       "AgentsWithin": {
@@ -109,6 +117,355 @@
           }
         },
         "additionalProperties": false
+      },
+      "Request": {
+        "description": "Some of the accounts, the agents, the standalone tools or the\ndependency tools a daemon has, that the tool may make a request of:\na kind, and how far into it the tool reaches.\n\nIt is an object of one member, named for the kind, holding the\ndaemon's own grant for it: `{\"accounts\": {\"actions\": [\"request\"],\n\"within\": \"any\"}}`.",
+        "oneOf": [
+          {
+            "description": "Accounts: people, at their viewers.",
+            "type": "object",
+            "properties": {
+              "accounts": {
+                "$ref": "#/$defs/RequestOverReach_AccountsListed"
+              }
+            },
+            "required": [
+              "accounts"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "Agents.",
+            "type": "object",
+            "properties": {
+              "agents": {
+                "$ref": "#/$defs/RequestOverAgentsWithin"
+              }
+            },
+            "required": [
+              "agents"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "Standalone tools.",
+            "type": "object",
+            "properties": {
+              "standalone_tools": {
+                "$ref": "#/$defs/RequestOverStandaloneToolsWithin"
+              }
+            },
+            "required": [
+              "standalone_tools"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "Dependency tools.",
+            "type": "object",
+            "properties": {
+              "dependency_tools": {
+                "$ref": "#/$defs/RequestOverDependencyToolsWithin"
+              }
+            },
+            "required": [
+              "dependency_tools"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "RequestOverReach_AccountsListed": {
+        "description": "What the tool may do over a kind, and how far it reaches.",
+        "type": "object",
+        "properties": {
+          "actions": {
+            "description": "What it may do: `[\"request\"]`, and nothing else.",
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/Action"
+            },
+            "minItems": 1
+          },
+          "within": {
+            "description": "How far it reaches, as the daemon's grant for the kind states\nit: `\"any\"`, a list, or tags.",
+            "$ref": "#/$defs/Reach_AccountsListed"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "actions",
+          "within"
+        ]
+      },
+      "Action": {
+        "description": "What the tool may do over those it may ask.",
+        "oneOf": [
+          {
+            "description": "Make a request of them.",
+            "type": "string",
+            "const": "request"
+          }
+        ]
+      },
+      "Reach_AccountsListed": {
+        "anyOf": [
+          {
+            "type": "string",
+            "const": "any"
+          },
+          {
+            "$ref": "#/$defs/AccountsListed"
+          },
+          {
+            "$ref": "#/$defs/Tags"
+          }
+        ]
+      },
+      "AccountsListed": {
+        "description": "Exactly the accounts listed, as a grant's `within` names them: the\nobject `{\"identities\":[…]}`, one member and no other, so that it\ndecodes as neither the word `\"any\"` nor a tags test. Each is an account by its identity, the issuer and the subject the daemon admits it by.\nIt reaches those and no other, whatever their tags, judged at every\nrequest; one that does not exist, or no longer does, is reached by\nnothing. An empty list reaches nothing. See\n[`Reach`](crate::shared::permission::Reach).",
+        "type": "object",
+        "properties": {
+          "identities": {
+            "description": "The accounts reached.",
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/Peer"
+            }
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "identities"
+        ]
+      },
+      "Peer": {
+        "description": "The identity the other end's token established: its issuer and its\nsubject, as its [`Authenticator`](super::Authenticator) verified\nthem.\n\nThe one identity of every party: a daemon's account, a provider a\ndaemon is connected to, a daemon a provider serves. On the wire, as\nJSON, `{\"issuer\": …, \"subject\": …}`.",
+        "type": "object",
+        "properties": {
+          "issuer": {
+            "description": "The token's `iss`.",
+            "type": "string"
+          },
+          "subject": {
+            "description": "The token's `sub`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "issuer",
+          "subject"
+        ]
+      },
+      "RequestOverAgentsWithin": {
+        "description": "What the tool may do over a kind, and how far it reaches.",
+        "type": "object",
+        "properties": {
+          "actions": {
+            "description": "What it may do: `[\"request\"]`, and nothing else.",
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/Action"
+            },
+            "minItems": 1
+          },
+          "within": {
+            "description": "How far it reaches, as the daemon's grant for the kind states\nit: `\"any\"`, a list, or tags.",
+            "$ref": "#/$defs/AgentsWithin"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "actions",
+          "within"
+        ]
+      },
+      "RequestOverStandaloneToolsWithin": {
+        "description": "What the tool may do over a kind, and how far it reaches.",
+        "type": "object",
+        "properties": {
+          "actions": {
+            "description": "What it may do: `[\"request\"]`, and nothing else.",
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/Action"
+            },
+            "minItems": 1
+          },
+          "within": {
+            "description": "How far it reaches, as the daemon's grant for the kind states\nit: `\"any\"`, a list, or tags.",
+            "$ref": "#/$defs/StandaloneToolsWithin"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "actions",
+          "within"
+        ]
+      },
+      "StandaloneToolsWithin": {
+        "anyOf": [
+          {
+            "type": "string",
+            "const": "any"
+          },
+          {
+            "type": "string",
+            "const": "attached"
+          },
+          {
+            "type": "string",
+            "const": "self"
+          },
+          {
+            "$ref": "#/$defs/StandaloneToolsListed"
+          },
+          {
+            "$ref": "#/$defs/Tags"
+          }
+        ]
+      },
+      "StandaloneToolsListed": {
+        "description": "Exactly the standalone tools listed, as a grant's `within` names them: the\nobject `{\"tools\":[…]}`, one member and no other, so that it\ndecodes as neither the word `\"any\"` nor a tags test. Each is a [`Key`]: the template and index that are one tool's on the daemon holding it.\nIt reaches those and no other, whatever their tags, judged at every\nrequest; one that does not exist, or no longer does, is reached by\nnothing. An empty list reaches nothing. See\n[`Reach`](crate::shared::permission::Reach).",
+        "type": "object",
+        "properties": {
+          "tools": {
+            "description": "The standalone tools reached.",
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/StandaloneToolKey"
+            }
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "tools"
+        ]
+      },
+      "StandaloneToolKey": {
+        "description": "One standalone tool a grant reaches, by what names it once and for\nall on the daemon that holds it: the template it was made from and\nits number among every tool that daemon ever made from that\ntemplate. The pair is given to nothing else ever, so a listed tool\nthat is deleted is reached by nothing after. No name is carried: a\nname is optional and may be given again, and a grant must not come\nto reach another tool by one being renamed. No other member\ndecodes.",
+        "type": "object",
+        "properties": {
+          "template": {
+            "description": "The template the tool was made from, by id.",
+            "type": "string"
+          },
+          "index": {
+            "description": "The tool's number among all tools the daemon ever made from\nthat template.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "template",
+          "index"
+        ]
+      },
+      "RequestOverDependencyToolsWithin": {
+        "description": "What the tool may do over a kind, and how far it reaches.",
+        "type": "object",
+        "properties": {
+          "actions": {
+            "description": "What it may do: `[\"request\"]`, and nothing else.",
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/Action"
+            },
+            "minItems": 1
+          },
+          "within": {
+            "description": "How far it reaches, as the daemon's grant for the kind states\nit: `\"any\"`, a list, or tags.",
+            "$ref": "#/$defs/DependencyToolsWithin"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "actions",
+          "within"
+        ]
+      },
+      "DependencyToolsWithin": {
+        "anyOf": [
+          {
+            "type": "string",
+            "const": "any"
+          },
+          {
+            "type": "string",
+            "const": "attached"
+          },
+          {
+            "type": "string",
+            "const": "self"
+          },
+          {
+            "$ref": "#/$defs/DependencyToolsListed"
+          },
+          {
+            "$ref": "#/$defs/Tags"
+          }
+        ]
+      },
+      "DependencyToolsListed": {
+        "description": "Exactly the dependency tools listed, as a grant's `within` names them: the\nobject `{\"tools\":[…]}`, one member and no other, so that it\ndecodes as neither the word `\"any\"` nor a tags test. Each is a [`Key`]: the dependency template and whose the tool is.\nIt reaches those and no other, whatever their tags, judged at every\nrequest; one that does not exist, or no longer does, is reached by\nnothing. An empty list reaches nothing. See\n[`Reach`](crate::shared::permission::Reach).",
+        "type": "object",
+        "properties": {
+          "tools": {
+            "description": "The dependency tools reached.",
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/DependencyToolKey"
+            }
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "tools"
+        ]
+      },
+      "DependencyToolKey": {
+        "description": "One dependency tool a grant reaches, by what names it once and for\nall on the daemon that holds it: the dependency template it runs\nfrom, and whose it is. One JSON object,\n`{\"template\":…,\"owner\":…}`. No other member decodes.",
+        "type": "object",
+        "properties": {
+          "template": {
+            "description": "The dependency template, by id.",
+            "type": "string"
+          },
+          "owner": {
+            "description": "Whose the tool is: see [`Owner`].",
+            "$ref": "#/$defs/DependencyToolKeyOwner"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "template",
+          "owner"
+        ]
+      },
+      "DependencyToolKeyOwner": {
+        "description": "Whose a listed dependency tool is: the one agent it is for, or\nnobody in particular. Externally tagged on the wire, snake case:\n`{\"agent\":{\"template\":…,\"index\":…}}`, or the string `\"template\"`. An\nagent is named by its template and index and never by its name,\nwhich may be given again.",
+        "oneOf": [
+          {
+            "description": "The one agent, once and for all: a tool's whose\ntemplate's `scope` is `instance`.",
+            "type": "object",
+            "properties": {
+              "agent": {
+                "$ref": "#/$defs/Key"
+              }
+            },
+            "required": [
+              "agent"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "Every agent that declares the template: a tool's whose\ntemplate's `scope` is `template`.",
+            "type": "string",
+            "const": "template"
+          }
+        ]
       }
     }
   },
