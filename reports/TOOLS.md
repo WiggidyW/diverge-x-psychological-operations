@@ -78,12 +78,12 @@ author.
 
 These are the tool's own: its status, the queue, and the psyops.
 
-- **Only `run_psyop` spends.** What a psyop's sources read is paid for
-  as any read is, and counted against the same quota. No other tool
-  here calls X.
-- **A psyop runs when the agent runs it**, and at no other time. The
-  tool has no timer, and `run_psyop` answers only when the run has
-  ended.
+- **Only `run_psyop_gather` spends.** What a psyop's sources read is
+  paid for as any read is, and counted against the same quota. No
+  other tool here calls X.
+- **A psyop runs when the agent runs it**, a step at a time, and at
+  no other time. The tool has no timer, and each step's call answers
+  only when the step has ended.
 - **A list** takes `after`, `before` and `count`, as every list of
   ours does, and answers `more_before` and `more_after`. `count` is 50
   where absent.
@@ -94,8 +94,10 @@ These are the tool's own: its status, the queue, and the psyops.
 | `read_queue` | `after`, `before`, `count` (optional) | The posts in this agent's queue, in the order they came: each with its `post_id`, its `score`, the `psyop` that delivered it, that psyop's `message`, and when it was queued. Reading removes nothing. |
 | `mark_handled` | `post_ids` (list of text) | Removes posts from the queue. All of them or none: one that is not in the queue is an error that names it. |
 | `set_psyop` | `name` (text, 1 to 100 characters); `psyop` (object: `sources`, `sort`, `stages`, `message`) | Makes a psyop, or replaces the one of that name, which keeps what it delivered. Refused, with why, where it has no source, a stage names an agent that is no ranker, or a number is out of range. |
-| `get_psyop` | `name` (text) | A psyop as it was set, when it last ran, how that run ended, what that run cost, and where it failed, why. |
+| `get_psyop` | `name` (text) | A psyop as it was set, the most one run of it can cost, whether a step of it runs now, the progress of a run that is begun (the next stage, and how many posts wait for it), when it last ran, and how that ended. |
 | `list_psyops` | `after`, `before`, `count` (optional) | The psyops, by name: each with when it last ran and how that ended. |
 | `remove_psyop` | `name` (text) | Removes a psyop, and what it remembers of what it delivered. Posts it put in the queue stay. Refused while it runs. |
-| `run_psyop` | `name` (text) | Runs a psyop now, and answers when the run has ended: how many posts were gathered, how many passed each stage, how many were queued, and what the run cost, or why it failed. It takes as long as the run takes, and a ranking takes as long as the agent that ranks. Gathering ends where the quota would not cover the next page, and the run goes on with what it has, and says so. One run of a psyop at a time: a second is refused. |
+| `run_psyop_gather` | `name` (text); `timeout_seconds` (number, optional: 1 to 86400, 3600 where absent) | Begins a run: gathers the psyop's posts, and keeps them for its stages. Answers how many were gathered, what it cost, and the next stage. Refused where a run of the psyop is begun already. Gathering ends where the quota would not cover the next page, and says so. A psyop with no stage delivers here. Where the psyop has a `for_you` source, a person is asked to scroll X's For You feed in the frontend and save posts, and the call waits for them for `timeout_seconds`; where that runs out, the call is an error and nothing is kept. |
+| `run_psyop_stage` | `name` (text); `stage` (number, the first being 1) | Runs the next stage of the psyop's run, on what the step before it kept. Any stage but the next is refused, with which is next. Answers how many posts it was given and how many passed, and the next stage. The last stage delivers: what passed is queued, and nothing of the run is kept. A stage that fails is an error, changes nothing, and may be run again. |
+| `run_psyop_cancel` | `name` (text) | Scraps the psyop's run: what it gathered, what a person saved for it from For You, and a step in progress, which is stopped. Answers whether there was anything to scrap, and what. |
 | `list_rankers` | `after`, `before`, `count` (optional) | The agents a stage may name: those the template's `rankers` reaches, as the daemon has them now, each with its name, its template, its index and its tags. Whether one of them answers structured decisions is not known until it is asked. |

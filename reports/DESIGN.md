@@ -34,10 +34,10 @@ was read from X's pricing page on 2026-12-11.
   and the tool counts what each call costs.
 - **Every read is cached**, for every agent of the tool at once, and a
   read answered from the cache costs nothing.
-- **A pipeline runs when the agent runs it**, and the call answers
-  when the run has ended. The tool has no timer and no schedule, and
-  is `lazy`. Running a thing at a time, or without waiting for it, is
-  Background's work.
+- **A pipeline runs when the agent runs it, a step at a time**: a
+  gather, then each stage in turn, the last of which delivers. The
+  tool has no timer and no schedule, and is `lazy`. Running a thing
+  at a time, or without waiting for it, is Background's work.
 - **A ranking is a structured decision.** A pipeline hands its posts to
   one named agent as a structured decision, and reads the numbers that
   agent answers. That agent's image must be one that answers
@@ -193,11 +193,21 @@ tool, and it delivers to that agent.
 X's API does not give the For You feed. A person sees it at x.com,
 in a browser, signed in.
 
-- **Whatever shows the person X keeps what they scrolled past**: the
-  id of each post that went by, in this tool's database, table
-  `for_you`. That is the frontend's work, and is
-  [later](#what-comes-later). The tool makes the table and reads
-  it.
+- **A gather whose psyop has a `for_you` source waits for a
+  person.** The tool goes into scroll mode: its frontend is X, as it
+  is when idle, with a panel that has a Save button. A request
+  stands, as the X App's and the account's do.
+- **Nothing is captured until a person clicks Save**, as the old
+  plugin settled on. A Save is the page at that moment, asked of the
+  browser as a document, and read for its posts: each one's id, and
+  what the page shows of its counts and its time.
+- **A saved post is kept only where the psyop could take it**, in
+  this tool's database, table `for_you`: it passes the source's
+  filter by what the page showed, and the psyop has not delivered it.
+- **The wait ends when the source's `max_posts` are kept**, or when
+  the gather's time runs out: an hour unless the call says otherwise,
+  24 hours at most. Run out, the call is an error, and nothing is
+  kept.
 - **A `for_you` source takes the newest that wait**, `max_posts` at
   most, reads those posts through the API, paid for and cached as any
   read is, and clears what it took, whatever came of it.
@@ -211,24 +221,29 @@ in a browser, signed in.
   source keeps anything from one run to the next. Only what a run
   meant to take and the quota did not cover stays, since X cannot be
   asked for it again.
-- **Where nobody has scrolled, it gives nothing.** A run waits for
-  nobody. The old plugin opened the browser as the psyop ran, and
-  held the run until a person closed it.
-- **`get_status` says how many wait.**
+- **The old plugin opened the browser as the psyop ran, and held the
+  run until a person closed it**, with no number to reach. Here the
+  wait ends by itself.
+- **`get_status` says how many are saved.**
 
 ### Running
 
-- **A psyop runs when its agent runs it**, with `run_psyop`, and at no
-  other time.
-- **The call is the run.** `run_psyop` answers when the run has ended,
-  with its outcome, and takes as long as the run takes. The call keeps
-  the tool running meanwhile.
-- **A call that is dropped ends its run.** What a stage was given is
-  kept, as it is when a run fails, and the next run begins there.
-- **One run of a psyop at a time.**
-- **Running a psyop at a time, every so often, or without waiting for
-  it, is Background's work**: a job there calls `run_psyop` for the
-  agent.
+- **A run is its agent's to step through**, with three tools:
+  `run_psyop_gather` begins one, `run_psyop_stage` runs its next
+  stage, and `run_psyop_cancel` scraps it.
+- **Steps go in order.** A gather is refused where a run is begun; a
+  stage is refused before the gather, and unless it is the next one.
+  Stages are numbered from 1.
+- **What a step is to be given is kept, and nothing else**: after the
+  gather, every post gathered; after a stage, what passed it.
+- **The last stage delivers**, and nothing of the run is then kept. A
+  psyop with no stage delivers at its gather.
+- **A stage that fails changes nothing**: it is still the next step.
+- **A cancel scraps the run**, and stops a step in progress.
+- **Each call is its step**, and keeps the tool running while it
+  lasts. One step of a psyop at a time.
+- **Running a step at a time, every so often, or without waiting for
+  it, is Background's work**: a job there calls it for the agent.
 
 ## 6. A ranking
 
@@ -471,7 +486,7 @@ X's pricing page stated them on 2026-12-11:
 | Stages score through ObjectiveAI functions and profiles | Through a structured decision to one agent |
 | A Swiss-system strategy, drawn by ObjectiveAI | `rank`, with `pool` and `rounds`, drawn here |
 | Python in filters, sorts and caps | Not carried over |
-| The For You feed, scrolled in a browser the psyop opens and waits on | A `for_you` source of what a person scrolled past, which waits for nobody |
+| The For You feed, saved by hand in a browser the psyop opens and waits on until it is closed | The same Save, in the frontend's browser, which a gather waits on until enough is saved |
 | Discord and Twitch | Not carried over |
 | A reply X refused, posted by hand in the browser | An error |
 | A quota of tool calls for each hour | A quota of dollars for any 24 hours |
@@ -511,9 +526,6 @@ image's document states it in full. In short:
 
 ### What comes later
 
-- **Reading the For You feed off the page**, as a person scrolls it in
-  that browser: the ids of the posts that go by, written to the
-  `for_you` table the tool already reads.
 - **The replies a person posts by hand**: a reply X refuses through
   its API, kept for a person to post in that browser.
 

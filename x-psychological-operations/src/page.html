@@ -75,7 +75,7 @@ function connect() {
 // Whether the tool has a browser to show: it has none while it waits
 // for another agent's tool to register the X App.
 function shows(status) {
-  return status.mode === "x_app" || status.mode === "account" || status.mode === "idle";
+  return status.mode === "x_app" || status.mode === "account" || status.mode === "idle" || status.mode === "scroll";
 }
 
 function say(status) {
@@ -227,6 +227,40 @@ function account(of, agent) {
   body.append(actions, said);
 }
 
+// The panel while a psyop's gather waits for posts from For You. The
+// count is redrawn in place, so that what Save last said stays.
+let counted = null;
+function scroll(of, agent) {
+  title.textContent = "Save posts from For You";
+  body.append(make("p", `${agent || "The agent"} wants posts from its For You feed, for its psyop ${of.psyop}.`));
+  const steps = make("ol");
+  steps.append(step("Scroll X's **For You** feed, in the browser here."));
+  steps.append(step("Click **Save** to give the agent the posts on the page now. X keeps only the posts near the screen on the page, so scroll a little, save, and scroll on."));
+  steps.append(step("When it has enough, this panel goes by itself."));
+  body.append(steps);
+  counted = make("div", "", "good");
+  const said = make("div", "", "said");
+  const save = make("button", "Save", "main"); save.type = "button";
+  save.addEventListener("click", async () => {
+    save.disabled = true;
+    said.textContent = "";
+    try {
+      const answered = await fetch("save", { method: "POST" });
+      const saved = await answered.json();
+      if (!answered.ok) said.textContent = saved.error || "The tool refused, with status " + answered.status + ".";
+      else if (saved.on_page === 0) said.textContent = "No posts were found on the page. Scroll to the feed, and save again.";
+      else if (saved.new === 0) said.textContent = "Nothing new: the posts on the page were saved already, or are not ones this psyop takes. Scroll further.";
+      else said.textContent = saved.new === 1 ? "Saved 1 new post." : `Saved ${saved.new} new posts.`;
+    } catch (error) {
+      said.textContent = "The tool is not answering.";
+    }
+    save.disabled = false;
+    look();
+  });
+  const actions = make("div", undefined, "actions"); actions.append(save);
+  body.append(counted, actions, said);
+}
+
 function waiting() {
   title.textContent = "The X App is being registered";
   body.append(make("p", "Another agent's tool on this daemon is asking for the X App, which all of them share. Open that one's frontend to register it."));
@@ -235,13 +269,21 @@ function waiting() {
 
 let drawn = "";
 function draw(status) {
+  const scrolled = status.mode === "scroll" ? status.scroll : null;
+  // What is saved changes with every Save, and is written in place.
+  if (scrolled && counted && drawn === JSON.stringify(["scroll", scrolled.psyop, status.agent])) {
+    counted.textContent = `${scrolled.saved} of ${scrolled.wanted} saved`;
+    return;
+  }
   const of = status.mode === "x_app" ? status.x_app : status.mode === "account" ? status.account : null;
-  const now = JSON.stringify([status.mode, of, status.agent]);
+  const now = scrolled ? JSON.stringify(["scroll", scrolled.psyop, status.agent]) : JSON.stringify([status.mode, of, status.agent]);
   if (now === drawn) return;
   drawn = now;
   body.replaceChildren();
+  counted = null;
   if (status.mode === "x_app" && of) x_app(of);
   else if (status.mode === "account" && of) account(of, status.agent);
+  else if (scrolled) { scroll(scrolled, status.agent); counted.textContent = `${scrolled.saved} of ${scrolled.wanted} saved`; }
   else if (status.mode === "waiting") waiting();
   panel.hidden = body.childElementCount === 0;
   place();

@@ -17,8 +17,11 @@ writes to it, within a quota of dollars a day, and makes psyops:
 pipelines that gather posts, have another agent rank them with a
 structured decision, and put what passes in the agent's queue.
 
-- **28 tools**: 11 that read X, 8 that write to it, and 9 of its own
+- **30 tools**: 11 that read X, 8 that write to it, and 11 of its own
   for its status, its queue and its psyops.
+- **A psyop's run is stepped through**: a gather, then each stage in
+  turn, the last of which delivers. A psyop that reads the For You
+  feed asks a person to scroll it in the frontend and save posts.
 - **Every read is cached** for every agent of the tool at once, 15
   minutes unless a call says otherwise and a day at most.
 - **Every call says what it cost**, by X's price list, and what is

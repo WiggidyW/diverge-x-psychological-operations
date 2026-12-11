@@ -544,6 +544,7 @@ browser is at is the tool's mode:
 | **X App** | the image has no X App, and this tool is the one asking for it | X's developer console, in a profile of its own | the person pastes the Client ID and the Client Secret, and clicks Done |
 | **Account** | there is an X App, and this agent has no account, or its sign-in lapsed | x.com, in the agent's profile | the person has approved the app, and clicks Done |
 | **Idle** | neither is needed | x.com's home, in the agent's profile | never |
+| **Scroll** | idle, and a psyop's gather waits for posts from For You | the same as idle | enough posts are saved, or the gather's time runs out |
 
 Idle, there is no panel: the frontend is X, signed in as the agent's
 account, for a person to use as they like.
@@ -640,19 +641,20 @@ The tool reads two things, which the frontend writes.
 ## What a person scrolled past
 
 X's API does not give the For You feed. A person sees it at x.com,
-and the tool reads what they saw from one more table, which it makes
-and does not fill.
+in the frontend's browser, and saves posts from it there: see
+[the For You wait](#the-for-you-wait). What they save is kept in one
+more table, for as long as a gather takes.
 
 | What | Where | Columns |
 |---|---|---|
 | The posts a person scrolled past in For You | the instance's database, table `for_you` | `post_id`, `seen`, and what X's page showed of the post where it was noted: `likes`, `reposts`, `replies`, `views`, `posted` |
 
-- **Whatever shows the person X writes it**: a row for each post that
-  went by, with its id. The frontend's browser is to, and does not
-  yet.
-- **A psyop's `for_you` source takes them**: see
-  [sources](#sources).
-- **`get_status` answers how many wait**, as `for_you`.
+- **A Save in the frontend writes it**: a row for each post on the
+  page that the waiting psyop could take.
+- **The psyop's `for_you` source takes them**: see
+  [sources](#sources). It is emptied when a gather begins, and when
+  one ends however it ends.
+- **`get_status` answers how many are saved**, as `for_you`.
 
 ## Tools
 
@@ -691,10 +693,12 @@ and does not fill.
 | `get_psyop` | a psyop, and how it last ran |
 | `list_psyops` | the psyops |
 | `remove_psyop` | removes a psyop |
-| `run_psyop` | runs a psyop, and answers when the run has ended |
+| `run_psyop_gather` | begins a run of a psyop: gathers its posts, and keeps them for its stages |
+| `run_psyop_stage` | runs the next stage of a psyop's run; the last delivers to the queue |
+| `run_psyop_cancel` | scraps a psyop's run |
 | `list_rankers` | the agents a stage may ask |
 
-None of these calls X, save `run_psyop`, whose gathering is paid for
+None of these calls X, save `run_psyop_gather`, whose gathering is paid for
 as any read is.
 
 ## Reading
@@ -809,8 +813,8 @@ stated it on 2026-12-11.
   them through the API, which is paid for as any read is. What it
   does not take is not kept for a later run, as no source keeps
   anything from one run to the next: those are cleared, unread and
-  unpaid for. Where nobody has scrolled, it gives nothing: a run
-  waits for nobody.
+  unpaid for. A psyop has one at most, and its gather waits for a
+  person to save them: see [the For You wait](#the-for-you-wait).
 - **A `for_you` source's `filter` is applied before anything is paid
   for**, where it can be: a post that fails it by what X's page
   showed of it is cleared, and is never asked of X. A post with
@@ -877,27 +881,84 @@ one run of the psyop can cost at X, in US dollars.
 
 ### Running
 
+A run is the agent's to step through, with three tools.
+
 ```json
-{ "ended": "delivered", "gathered": 142, "passed": [31, 5], "queued": 5, "cost": 0.87, "name": "eth replies", "in_queue": 12 }
+{ "name": "eth replies", "timeout_seconds": 7200 }
+```
+```json
+{ "name": "eth replies", "gathered": 142, "cost": 0.87, "next": { "stage": 1, "of": 2 } }
+```
+```json
+{ "name": "eth replies", "stage": 2 }
+```
+```json
+{ "name": "eth replies", "stage": 2, "of": 2, "given": 31, "passed": 5, "ended": "delivered", "queued": 5, "in_queue": 12, "cost": 0.87 }
 ```
 
-- **A psyop runs when the agent runs it**, with `run_psyop`, and at
-  no other time. To run one later, or again and again, or without
-  waiting, have
-  [Background](https://github.com/divergenetwork/Background) call
-  `run_psyop`.
-- **The call is the run.** It answers when the run has ended, and
-  takes as long as the run takes.
+- **`run_psyop_gather` begins a run**: it gathers the psyop's posts,
+  and keeps them for its stages. It is refused where a run of the
+  psyop is begun already.
+- **`run_psyop_stage` runs the next stage**, by its number, the first
+  being 1, on what the step before it kept. Any other stage is
+  refused, and what is refused says which step is next.
+- **The last stage delivers**: what passes it is put in the queue,
+  and nothing of the run is kept. A psyop with no stage delivers at
+  its gather.
+- **A stage that fails changes nothing**: it is still the next step,
+  and may be run again.
+- **`run_psyop_cancel` scraps a run**: what it gathered, what a
+  person saved for it, and a step of it in progress, which is
+  stopped. Nothing is queued, and what gathering cost is not given
+  back.
+- **A psyop runs only when the agent runs it.** To run a step later,
+  or without waiting, have
+  [Background](https://github.com/divergenetwork/Background) call it.
+- **Each call is its step.** It answers when the step has ended, and
+  takes as long as the step takes.
 - **No time is set on the agent that ranks.** The tool watches that
   agent's log from its decision to the decision's response, and the
   watch ends when the agent's run does.
 - **Gathering ends where the quota would not cover the next page.**
   The run goes on with what it has, and `gathering_stopped` says why.
 - **Where X says to wait, gathering waits.**
-- **A run that fails says at which stage and why.** What that stage
-  was given is kept, and the next run begins there, gathering nothing
-  again.
-- **One run of a psyop at a time.**
+- **One step of a psyop at a time.**
+- **`get_psyop` states `progress`** where a run is begun: the next
+  stage, and how many posts wait for it. Setting a psyop that has a
+  run begun scraps the run.
+
+### The For You wait
+
+A psyop with a `for_you` source needs a person: X's API does not give
+that feed. So its gather asks one, and waits, before it reads anything
+else.
+
+- **The tool goes into scroll mode.** Its frontend is X, as it is when
+  idle, with a panel over it: what the agent wants, how many posts are
+  saved of how many, and a **Save** button.
+- **A request stands**, of whoever the template's `requests` reach,
+  with a link to the frontend. It is made again 3 seconds after
+  someone answers it, while posts are still wanted.
+- **Nothing is captured until a person clicks Save.** A Save reads
+  the posts on the page at that moment. X keeps only the posts near
+  the screen on the page, so a person scrolls, saves, and scrolls on.
+- **A Save reads each post's id**, and what the page shows of it: its
+  likes, reposts, replies and views, and when it was made. Nothing
+  else is read. The page is asked of the browser as a document, and
+  nothing is run in it.
+- **A saved post is kept only where the psyop could take it**: it
+  passes the source's `filter` by what the page showed, and the psyop
+  has not delivered it before.
+- **The wait ends when the source's `max_posts` are kept.** The panel
+  goes, the request is withdrawn, and the gather reads those posts
+  through the API, which is where they are paid for.
+- **`timeout_seconds` is how long the gather waits**: 3600 where
+  absent, 86400 at most. Where it runs out first, the tool leaves
+  scroll mode, the call is an error that says how many were saved of
+  how many, nothing is kept, and nothing was paid.
+- **One psyop is scrolled for at a time**: the tool has one browser.
+- **No tab is checked.** What a person saves is what is collected,
+  whichever page of X they are at.
 
 ## The queue
 
