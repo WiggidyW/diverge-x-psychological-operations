@@ -196,11 +196,18 @@ pub async fn gather(state: &State, name: &str, timeout: Duration, now: DateTime<
         // Rule 9: held before anyone is asked for anything.
         let hold = state.holds.take(instance, state.own()?.quota, psyops::max_cost(&kept.psyop), "run_psyop_gather", now).await.map_err(|failure| failure.to_string())?;
         // Rule 10.
-        let now = now + crate::scroll::waited(state, &kept, timeout).await?;
+        let waited = crate::scroll::waited(state, &kept, timeout).await?;
+        let now = now + waited.took;
         // The sign-in, as it is after the wait.
-        let ready = credentials::ready(state, now).await.map_err(|failure| failure.to_string())?;
-        let gathered = gather::gather(state, &ready, name, &kept.psyop, &hold, now).await.map_err(|failure| format!("gathering failed: {failure}"))?;
-        Ok((gathered, now))
+        let gathered = match credentials::ready(state, now).await {
+            Ok(ready) => gather::gather(state, &ready, name, &kept.psyop, &hold, now).await.map_err(|failure| format!("gathering failed: {failure}")),
+            Err(failure) => Err(failure.to_string()),
+        };
+        // What a person saved was this gather's, and is nobody's now.
+        if waited.scrolled() {
+            crate::scroll::forgotten(instance).await?;
+        }
+        Ok((gathered?, now))
     };
     let gathered = tokio::select! {
         gathered = work => gathered,
@@ -303,8 +310,9 @@ pub async fn cancel(state: &State, name: &str, now: DateTime<Utc>) -> Result<Val
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
-    // What a person saved for it from For You goes with it.
-    if state.scroll.lock().unwrap_or_else(PoisonError::into_inner).is_none() {
+    // What a person saved for it from For You goes with it, unless
+    // what is saved now is another psyop's.
+    if let Ok(_one) = state.scrolling.try_lock() {
         crate::scroll::forgotten(instance).await?;
     }
     // What is there now, the step having ended however it ended.

@@ -29,7 +29,8 @@
 //!    cancelled, the call let go, or the account's sign-in lapsed.
 //!    Unless enough were saved, what was saved is forgotten.
 //! 8. **One psyop is scrolled for at a time**: the tool has one
-//!    browser.
+//!    browser. What was saved is that psyop's gather's until the
+//!    gather ends, and is forgotten then, however it ends.
 
 use std::sync::PoisonError;
 use std::time::Duration;
@@ -90,16 +91,33 @@ pub async fn forgotten(instance: &PgPool) -> Result<(), String> {
     Ok(())
 }
 
+/// A wait that ended with enough saved. While it is held, what was
+/// saved is this gather's, and no other psyop is scrolled for: rule
+/// 8.
+pub struct Waited<'a> {
+    /// How long the wait took.
+    pub took: Duration,
+    /// What keeps another psyop from being scrolled for, where a
+    /// person was waited for.
+    one: Option<tokio::sync::MutexGuard<'a, ()>>,
+}
+
+impl Waited<'_> {
+    /// Whether a person was waited for.
+    pub fn scrolled(&self) -> bool {
+        self.one.is_some()
+    }
+}
+
 /// Wait for a person to save what the psyop's For You source wants:
 /// rules 1 to 3 and 6 to 8. At once, where it has no such source.
-/// Answers how long it waited.
-pub async fn waited(state: &State, kept: &Kept, timeout: Duration) -> Result<Duration, String> {
+pub async fn waited<'a>(state: &'a State, kept: &Kept, timeout: Duration) -> Result<Waited<'a>, String> {
     // Rule 1.
-    let Some(source) = kept.psyop.sources.iter().find(|source| source.r#type == SourceType::ForYou) else { return Ok(Duration::ZERO) };
+    let Some(source) = kept.psyop.sources.iter().find(|source| source.r#type == SourceType::ForYou) else { return Ok(Waited { took: Duration::ZERO, one: None }) };
     let wanted = source.max_posts.unwrap_or(POSTS);
     let instance = state.store.instance(&state.client).await?;
     // Rule 8.
-    let Ok(_one) = state.scrolling.try_lock() else {
+    let Ok(one) = state.scrolling.try_lock() else {
         return Err("another psyop of this agent is being scrolled for, and the tool has one browser: wait for it, or cancel its run".to_string());
     };
     // Rule 2.
@@ -138,7 +156,7 @@ pub async fn waited(state: &State, kept: &Kept, timeout: Duration) -> Result<Dur
     if outcome.is_err() {
         forgotten(instance).await?;
     }
-    outcome
+    outcome.map(|took| Waited { took, one: Some(one) })
 }
 
 /// A person clicked Save: rules 4 and 5. Answers how many posts were
@@ -326,6 +344,18 @@ mod tests {
             state.mode.send_replace(Mode::Account);
             assert!(gathering.await.expect("the gather").expect_err("left").contains("the tool left scroll mode"));
             assert_eq!(mode(&state), Mode::Account);
+            // Rule 8: a gather that fails at X, after a person saved enough, keeps nothing of it either.
+            state.mode.send_replace(Mode::Idle);
+            let gathering = {
+                let state = Arc::clone(&state);
+                tokio::spawn(async move { run::gather(&state, "fy", Duration::from_secs(3600), at(30)).await })
+            };
+            until(|| mode(&state) == Mode::Scroll, "the tool is scrolled for").await;
+            x.answer(401, json!({ "title": "Unauthorized" }));
+            at_page(&state, &[("106", "50", None), ("107", "60", None)]);
+            saved(&state, at(31)).await.expect("saved");
+            assert!(gathering.await.expect("the gather").expect_err("refused").contains("status 401"));
+            assert_eq!((mode(&state), scrolled(instance).await, state.holds.held()), (Mode::Idle, Ok(0), 0));
         });
     }
 }
