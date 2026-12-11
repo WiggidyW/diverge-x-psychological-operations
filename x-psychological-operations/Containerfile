@@ -48,8 +48,10 @@ RUN apk add --no-cache tigervnc openbox chromium novnc font-noto font-noto-emoji
 # The browser's window is opened maximized and with no frame, so it
 # fills the display and follows it when the page resizes it. A window
 # X opens beside it keeps its frame, to be moved and closed by.
-RUN mkdir -p /root/.config/openbox     && sed 's|^<applications>$|<applications>
-  <application type="normal"><decor>no</decor><maximized>yes</maximized></application>|'         /etc/xdg/openbox/rc.xml > /root/.config/openbox/rc.xml     && grep -q '<maximized>yes</maximized>' /root/.config/openbox/rc.xml
+RUN mkdir -p /root/.config/openbox \
+    && sed 's|^<applications>$|<applications>\n  <application type="normal"><decor>no</decor><maximized>yes</maximized></application>|' \
+        /etc/xdg/openbox/rc.xml > /root/.config/openbox/rc.xml \
+    && grep -q '<decor>no</decor><maximized>yes</maximized></application>' /root/.config/openbox/rc.xml
 
 ENV HOME=/root
 
