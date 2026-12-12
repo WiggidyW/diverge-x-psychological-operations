@@ -96,7 +96,7 @@ on the operator's machine.
   "structured_decision_agents": { "any_tags": ["structured-decisions"] },
   "structured_decision_daemons": { "ids": ["3xK9qT0aB2c"] },
   "quota_usd": 2.5,
-  "requests": [{ "accounts": { "actions": ["request"], "within": "any" } }]
+  "requests": [{ "accounts": "any" }]
 }
 ```
 

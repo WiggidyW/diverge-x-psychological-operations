@@ -6,24 +6,26 @@
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Arguments",
-    "description": "The arguments a tool of this image is made with: who may rank for\nit, how much it may spend, and whom it may ask.",
+    "description": "The arguments an X-Psychological-Operations tool is made with:\nwhich agents may rank for it, how much it may spend at X, and whom\nit may ask for what only a person can do. All four are required.",
     "type": "object",
     "properties": {
       "structured_decision_agents": {
-        "description": "The agents of this daemon a psyop's stage may ask, to rank its\nposts: a reach over the daemon's agents, as a grant's `within`\nstates one. `\"any\"`, `{\"agents\": [{\"template\": …, \"index\":\n…}]}`, or tags, as `{\"any_tags\": [\"structured-decisions\"]}`. The\ntool may send those agents a structured decision, and list\nthem, and no others of this daemon. A list of none,\n`{\"agents\": []}`, reaches none.",
-        "$ref": "#/$defs/AgentsWithin"
+        "description": "The agents of this daemon a psyop's stage may ask to rank its\nposts. One of: the word `\"any\"`, every agent; a list,\n`{\"agents\": [{\"template\": \"…\", \"index\": 0}]}`, exactly those;\nor tags, `{\"any_tags\": [\"structured-decisions\"]}`, those that\ncarry them. A list of none, `{\"agents\": []}`, is no agent. The\ntool may list those agents and send them a structured decision,\nand no others of this daemon. The agent the tool is of is never\nasked, whatever this reaches: it is the one waiting.",
+        "$ref": "#/$defs/Reach_AgentsListed"
       },
       "structured_decision_daemons": {
-        "description": "The other daemons whose agents a psyop's stage may ask as well:\na reach over this daemon's records of them, as a grant's\n`within` states one. `\"any\"`, `{\"ids\": […]}`, or tags of the\nrecords, as `{\"any_tags\": [\"judges\"]}`. The tool may relay to\nthose daemons, and list them: whichever agents one of them lets\nit list may be asked, through that daemon. A list of none,\n`{\"ids\": []}`, reaches none: a stage then asks agents of this\ndaemon alone.",
+        "description": "The other daemons whose agents a psyop's stage may ask as well,\nby this daemon's records of them. One of: the word `\"any\"`,\nevery record; a list, `{\"ids\": [\"3xK9qT0aB2c\"]}`, exactly\nthose; or tags of the records, `{\"any_tags\": [\"judges\"]}`. A\nlist of none, `{\"ids\": []}`, is no daemon: a stage then asks\nagents of this daemon alone. The tool may relay to those\ndaemons and list its records of them. Whichever agents one of\nthem lists to the account its record names may be asked.",
         "$ref": "#/$defs/Reach_DaemonsListed"
       },
       "quota_usd": {
-        "description": "The most the agent may spend at X in any 24 hours, in US\ndollars: more than 0. What a call costs is counted by X's price\nlist, and a call the rest of this would not cover is refused.",
+        "description": "The most the agent may spend at X in any 24 hours, in US\ndollars: 0.001 at least. What a call costs is counted by X's\nprice list, and a call the rest of this would not cover is\nrefused.",
         "type": "number",
-        "format": "double"
+        "format": "double",
+        "minimum": 0.001,
+        "maximum": 1000000000.0
       },
       "requests": {
-        "description": "Whom the tool may ask to set it up: each a [`Request`]. While\nthe image has no X App, or the agent no X account, the tool\nmakes a request of whoever these reach, which links to its\nfrontend. With none, nobody is asked, and a person has to know\nto open the frontend.",
+        "description": "Whom the tool may ask, with a request that links to its\nfrontend, for what only a person can do: register the X App,\nsign the agent's X account in, scroll X's For You feed for a\npsyop, and post what X would not take from a program. A list of\nnone asks nobody, and a person has to know to open the\nfrontend.",
         "type": "array",
         "items": {
           "$ref": "#/$defs/Request"
@@ -37,24 +39,30 @@
       "quota_usd",
       "requests"
     ],
+    "examples": [
+      {
+        "structured_decision_agents": {
+          "any_tags": [
+            "structured-decisions"
+          ]
+        },
+        "structured_decision_daemons": {
+          "ids": []
+        },
+        "quota_usd": 2.5,
+        "requests": [
+          {
+            "accounts": "any"
+          }
+        ]
+      }
+    ],
     "$defs": {
-      "AgentsWithin": {
+      "Reach_AgentsListed": {
         "anyOf": [
           {
             "type": "string",
             "const": "any"
-          },
-          {
-            "type": "string",
-            "const": "attached"
-          },
-          {
-            "type": "string",
-            "const": "self"
-          },
-          {
-            "type": "string",
-            "const": "never_active"
           },
           {
             "$ref": "#/$defs/AgentsListed"
@@ -160,14 +168,14 @@
         "pattern": "^[0-9A-Za-z]{1,11}$"
       },
       "Request": {
-        "description": "Some of the accounts, the agents, the standalone tools or the\ndependency tools a daemon has, that the tool may make a request of:\na kind, and how far into it the tool reaches.\n\nIt is an object of one member, named for the kind, holding the\ndaemon's own grant for it: `{\"accounts\": {\"actions\": [\"request\"],\n\"within\": \"any\"}}`.",
+        "description": "Some of what a daemon has that the tool may make a request of: an\nobject of one member, named for the kind, whose value is how far\ninto the kind the tool reaches, as `{\"accounts\": \"any\"}` or\n`{\"agents\": {\"any_tags\": [\"oncall\"]}}`.",
         "oneOf": [
           {
-            "description": "Accounts: people, at their viewers.",
+            "description": "Accounts, which are people at their viewers: `\"any\"`, a list as\n`{\"identities\": [{\"issuer\": \"…\", \"subject\": \"…\"}]}`, or tags.",
             "type": "object",
             "properties": {
               "accounts": {
-                "$ref": "#/$defs/RequestOverReach_AccountsListed"
+                "$ref": "#/$defs/Reach_AccountsListed"
               }
             },
             "required": [
@@ -176,11 +184,11 @@
             "additionalProperties": false
           },
           {
-            "description": "Agents.",
+            "description": "Agents: `\"any\"`, `\"attached\"`, which is the agent the tool is\nof, a list as `{\"agents\": [{\"template\": \"…\", \"index\": 0}]}`, or\ntags.",
             "type": "object",
             "properties": {
               "agents": {
-                "$ref": "#/$defs/RequestOverAgentsWithin"
+                "$ref": "#/$defs/AgentsWithin"
               }
             },
             "required": [
@@ -189,11 +197,11 @@
             "additionalProperties": false
           },
           {
-            "description": "Standalone tools.",
+            "description": "Standalone tools: `\"any\"`, a list as `{\"tools\": [{\"template\":\n\"…\", \"index\": 0}]}`, or tags.",
             "type": "object",
             "properties": {
               "standalone_tools": {
-                "$ref": "#/$defs/RequestOverStandaloneToolsWithin"
+                "$ref": "#/$defs/StandaloneToolsWithin"
               }
             },
             "required": [
@@ -202,50 +210,17 @@
             "additionalProperties": false
           },
           {
-            "description": "Dependency tools.",
+            "description": "Dependency tools: `\"any\"`, a list as `{\"tools\": [{\"template\":\n\"…\", \"owner\": \"template\"}]}`, or tags.",
             "type": "object",
             "properties": {
               "dependency_tools": {
-                "$ref": "#/$defs/RequestOverDependencyToolsWithin"
+                "$ref": "#/$defs/DependencyToolsWithin"
               }
             },
             "required": [
               "dependency_tools"
             ],
             "additionalProperties": false
-          }
-        ]
-      },
-      "RequestOverReach_AccountsListed": {
-        "description": "What the tool may do over a kind, and how far it reaches.",
-        "type": "object",
-        "properties": {
-          "actions": {
-            "description": "What it may do: `[\"request\"]`, and nothing else.",
-            "type": "array",
-            "items": {
-              "$ref": "#/$defs/Action"
-            },
-            "minItems": 1
-          },
-          "within": {
-            "description": "How far it reaches, as the daemon's grant for the kind states\nit: `\"any\"`, a list, or tags.",
-            "$ref": "#/$defs/Reach_AccountsListed"
-          }
-        },
-        "additionalProperties": false,
-        "required": [
-          "actions",
-          "within"
-        ]
-      },
-      "Action": {
-        "description": "What the tool may do over those it may ask.",
-        "oneOf": [
-          {
-            "description": "Make a request of them.",
-            "type": "string",
-            "const": "request"
           }
         ]
       },
@@ -298,50 +273,30 @@
           "subject"
         ]
       },
-      "RequestOverAgentsWithin": {
-        "description": "What the tool may do over a kind, and how far it reaches.",
-        "type": "object",
-        "properties": {
-          "actions": {
-            "description": "What it may do: `[\"request\"]`, and nothing else.",
-            "type": "array",
-            "items": {
-              "$ref": "#/$defs/Action"
-            },
-            "minItems": 1
+      "AgentsWithin": {
+        "anyOf": [
+          {
+            "type": "string",
+            "const": "any"
           },
-          "within": {
-            "description": "How far it reaches, as the daemon's grant for the kind states\nit: `\"any\"`, a list, or tags.",
-            "$ref": "#/$defs/AgentsWithin"
-          }
-        },
-        "additionalProperties": false,
-        "required": [
-          "actions",
-          "within"
-        ]
-      },
-      "RequestOverStandaloneToolsWithin": {
-        "description": "What the tool may do over a kind, and how far it reaches.",
-        "type": "object",
-        "properties": {
-          "actions": {
-            "description": "What it may do: `[\"request\"]`, and nothing else.",
-            "type": "array",
-            "items": {
-              "$ref": "#/$defs/Action"
-            },
-            "minItems": 1
+          {
+            "type": "string",
+            "const": "attached"
           },
-          "within": {
-            "description": "How far it reaches, as the daemon's grant for the kind states\nit: `\"any\"`, a list, or tags.",
-            "$ref": "#/$defs/StandaloneToolsWithin"
+          {
+            "type": "string",
+            "const": "self"
+          },
+          {
+            "type": "string",
+            "const": "never_active"
+          },
+          {
+            "$ref": "#/$defs/AgentsListed"
+          },
+          {
+            "$ref": "#/$defs/Tags"
           }
-        },
-        "additionalProperties": false,
-        "required": [
-          "actions",
-          "within"
         ]
       },
       "StandaloneToolsWithin": {
@@ -402,29 +357,6 @@
         "required": [
           "template",
           "index"
-        ]
-      },
-      "RequestOverDependencyToolsWithin": {
-        "description": "What the tool may do over a kind, and how far it reaches.",
-        "type": "object",
-        "properties": {
-          "actions": {
-            "description": "What it may do: `[\"request\"]`, and nothing else.",
-            "type": "array",
-            "items": {
-              "$ref": "#/$defs/Action"
-            },
-            "minItems": 1
-          },
-          "within": {
-            "description": "How far it reaches, as the daemon's grant for the kind states\nit: `\"any\"`, a list, or tags.",
-            "$ref": "#/$defs/DependencyToolsWithin"
-          }
-        },
-        "additionalProperties": false,
-        "required": [
-          "actions",
-          "within"
         ]
       },
       "DependencyToolsWithin": {
@@ -557,7 +489,7 @@ It is a dependency tool. An agent's image declares it:
     "structured_decision_agents": { "any_tags": ["structured-decisions"] },
     "structured_decision_daemons": { "ids": ["3xK9qT0aB2c"] },
     "quota_usd": 2.5,
-    "requests": [{ "accounts": { "actions": ["request"], "within": "any" } }]
+    "requests": [{ "accounts": "any" }]
   }
 }
 ```
@@ -575,13 +507,17 @@ It is a dependency tool. An agent's image declares it:
   Whichever agents one of those daemons lists to the account its
   record names may be asked, through `relay`.
 - **`quota_usd`** is the most the agent may spend at X in any 24
-  hours, in US dollars. It is required, and more than 0.
-- **`requests`** is whom the tool may ask to set it up: a list, each
-  one kind and how far into it the tool reaches, as the daemon's own
-  grant states it. `accounts`, `agents`, `standalone_tools` or
-  `dependency_tools`, with `"actions": ["request"]` and a `within`.
+  hours, in US dollars. It is required, and 0.001 at least.
+- **`requests`** is whom the tool may ask for what only a person can
+  do: a list, each an object of one member, named for a kind, whose
+  value is how far into the kind the tool reaches. The kinds are
+  `accounts`, `agents`, `standalone_tools` and `dependency_tools`, as
+  `{"accounts": "any"}` or `{"agents": {"any_tags": ["oncall"]}}`.
   It is required. With an empty list nobody is asked, and a person
   has to know to open the frontend.
+- **The agent the tool is of is never asked to rank**, whatever
+  `structured_decision_agents` reaches: it is the one running the
+  stage, and would wait on itself.
 - **It is an agent's, and nothing else.** A standalone tool of this
   image does not start, and neither does one declared with the scope
   `template`.

@@ -24,7 +24,7 @@ use serde_json::{Map, Value, json};
 use sqlx::types::Json;
 use sqlx::{PgPool, Row as _};
 
-use crate::decisions::{StructuredDecisionAgent, Whom, routed};
+use crate::decisions::{Reached, StructuredDecisionAgent, Whom, routed};
 use crate::arguments::Mills;
 use crate::money::{POST, USER, usd};
 use crate::page::{self, Asked};
@@ -375,6 +375,17 @@ fn running(state: &State, name: &str) -> bool {
     state.running.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains_key(name)
 }
 
+/// The agents a stage may ask: what the daemons list to the tool, less
+/// the agent the tool is of. That agent is the one that runs the
+/// stage, and a decision put to it would wait for it to be idle, which
+/// it is not until the stage has answered.
+async fn reached(state: &State) -> Result<Reached, String> {
+    let own = state.own()?;
+    let mut reached = state.decisions.structured_decision_agents(&state.client, own.others()).await?;
+    reached.agents.retain(|known| known.relay.is_some() || known.template != own.agent.template || known.index != own.agent.index);
+    Ok(reached)
+}
+
 /// `set_psyop`: rules 2, 3 and 5.
 pub async fn set(state: &State, name: &str, psyop: Psyop, now: DateTime<Utc>) -> Result<Value, String> {
     named(name)?;
@@ -382,7 +393,7 @@ pub async fn set(state: &State, name: &str, psyop: Psyop, now: DateTime<Utc>) ->
     // Rule 2: who its agents are.
     let asked: Vec<&Whom> = psyop.stages.iter().filter_map(|stage| stage.agent.as_ref()).collect();
     if !asked.is_empty() {
-        let reached = state.decisions.structured_decision_agents(&state.client, state.own()?.others()).await?;
+        let reached = reached(state).await?;
         if let Some(stranger) = asked.into_iter().find(|agent| !reached.agents.iter().any(|known| known.is(agent))) {
             let unreached = if reached.unreached.is_empty() { String::new() } else { format!(". Some daemons could not be asked for their agents: {}", reached.unreached.join("; ")) };
             return Err(format!("a stage names the agent {}, which is not one of this tool's structured decision agents: `list_structured_decision_agents` answers who can be named{unreached}", serde_json::to_string(stranger).unwrap_or_default()));
@@ -470,7 +481,7 @@ pub async fn remove(state: &State, name: &str) -> Result<Value, String> {
 /// the daemons have them now: this daemon's first, and then each
 /// other daemon's.
 pub async fn structured_decision_agents(state: &State, asked: Asked<'_>) -> Result<Value, String> {
-    let reached = state.decisions.structured_decision_agents(&state.client, state.own()?.others()).await?;
+    let reached = reached(state).await?;
     // An agent's place in the list: its daemon's route, its template, its index.
     let place = |known: &StructuredDecisionAgent| (routed(known.relay.as_ref()), known.template.clone(), known.index);
     let mut all = reached.agents;
@@ -602,6 +613,11 @@ pub mod tests {
                 { "template": "aa11", "index": 0, "name": "judge", "tags": ["structured-decisions"] },
                 { "template": "aa11", "index": 0, "relay": ["3xK9"], "name": "judge", "tags": ["structured-decisions"] }
             ]));
+            // The agent the tool is of is never one of them, though the daemon lists it: it is the one waiting.
+            state.decisions_fake().structured_decision_agents.lock().expect("the fake").push(StructuredDecisionAgent { template: "9f2c".to_string(), index: 0, relay: None, name: Some("alice".to_string()), tags: Vec::new() });
+            assert_eq!(structured_decision_agents(&state, Asked::default()).await.expect("listed")["structured_decision_agents"].as_array().expect("agents").len(), 2);
+            let itself = json!({ "sources": [{ "type": "timeline" }], "stages": [{ "type": "rank", "agent": { "template": "9f2c", "index": 0 }, "instructions": "Which?" }] });
+            assert!(set(&state, "own", psyop(itself), at(2)).await.expect_err("itself").contains("is not one of this tool's structured decision agents"));
             let after = structured_decision_agents(&state, Asked { after: Some("aa11:0"), before: None, count: None }).await.expect("listed");
             assert_eq!((after["structured_decision_agents"].as_array().expect("agents").len(), after["structured_decision_agents"][0]["relay"].clone()), (1, json!(["3xK9"])));
             assert_eq!(structured_decision_agents(&state, Asked { after: Some("aa11:0@3xK9"), before: None, count: None }).await.expect("listed")["structured_decision_agents"], json!([]));

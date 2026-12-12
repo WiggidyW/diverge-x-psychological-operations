@@ -3,95 +3,95 @@
 
 use diverge_sdk::shared::permission::{Grant, Reach, accounts, agents, daemons, dependency_tools, standalone_tools};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 // Every member is stated here and nowhere else: `--schema` prints this
 // type's JSON Schema, which is the `schema` of the image's
 // `.diverge/DIVERGE.md`, and `/register` reads the arguments as this
 // type. An unknown member is refused, so a misspelled setting is never
-// silently ignored.
+// silently ignored. What the schema says of a member is what the
+// program holds it to: a limit stated there is checked here.
 
-/// The arguments a tool of this image is made with: who may rank for
-/// it, how much it may spend, and whom it may ask.
+/// The arguments an X-Psychological-Operations tool is made with:
+/// which agents may rank for it, how much it may spend at X, and whom
+/// it may ask for what only a person can do. All four are required.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(example = example())]
 pub struct Arguments {
-    /// The agents of this daemon a psyop's stage may ask, to rank its
-    /// posts: a reach over the daemon's agents, as a grant's `within`
-    /// states one. `"any"`, `{"agents": [{"template": …, "index":
-    /// …}]}`, or tags, as `{"any_tags": ["structured-decisions"]}`. The
-    /// tool may send those agents a structured decision, and list
-    /// them, and no others of this daemon. A list of none,
-    /// `{"agents": []}`, reaches none.
-    pub structured_decision_agents: agents::Within,
-    /// The other daemons whose agents a psyop's stage may ask as well:
-    /// a reach over this daemon's records of them, as a grant's
-    /// `within` states one. `"any"`, `{"ids": […]}`, or tags of the
-    /// records, as `{"any_tags": ["judges"]}`. The tool may relay to
-    /// those daemons, and list them: whichever agents one of them lets
-    /// it list may be asked, through that daemon. A list of none,
-    /// `{"ids": []}`, reaches none: a stage then asks agents of this
-    /// daemon alone.
+    /// The agents of this daemon a psyop's stage may ask to rank its
+    /// posts. One of: the word `"any"`, every agent; a list,
+    /// `{"agents": [{"template": "…", "index": 0}]}`, exactly those;
+    /// or tags, `{"any_tags": ["structured-decisions"]}`, those that
+    /// carry them. A list of none, `{"agents": []}`, is no agent. The
+    /// tool may list those agents and send them a structured decision,
+    /// and no others of this daemon. The agent the tool is of is never
+    /// asked, whatever this reaches: it is the one waiting.
+    pub structured_decision_agents: Reach<agents::Listed>,
+    /// The other daemons whose agents a psyop's stage may ask as well,
+    /// by this daemon's records of them. One of: the word `"any"`,
+    /// every record; a list, `{"ids": ["3xK9qT0aB2c"]}`, exactly
+    /// those; or tags of the records, `{"any_tags": ["judges"]}`. A
+    /// list of none, `{"ids": []}`, is no daemon: a stage then asks
+    /// agents of this daemon alone. The tool may relay to those
+    /// daemons and list its records of them. Whichever agents one of
+    /// them lists to the account its record names may be asked.
     pub structured_decision_daemons: Reach<daemons::Listed>,
     /// The most the agent may spend at X in any 24 hours, in US
-    /// dollars: more than 0. What a call costs is counted by X's price
-    /// list, and a call the rest of this would not cover is refused.
+    /// dollars: 0.001 at least. What a call costs is counted by X's
+    /// price list, and a call the rest of this would not cover is
+    /// refused.
+    #[schemars(range(min = 0.001, max = 1_000_000_000.0))]
     pub quota_usd: f64,
-    /// Whom the tool may ask to set it up: each a [`Request`]. While
-    /// the image has no X App, or the agent no X account, the tool
-    /// makes a request of whoever these reach, which links to its
-    /// frontend. With none, nobody is asked, and a person has to know
-    /// to open the frontend.
+    /// Whom the tool may ask, with a request that links to its
+    /// frontend, for what only a person can do: register the X App,
+    /// sign the agent's X account in, scroll X's For You feed for a
+    /// psyop, and post what X would not take from a program. A list of
+    /// none asks nobody, and a person has to know to open the
+    /// frontend.
     pub requests: Vec<Request>,
 }
 
-/// Some of the accounts, the agents, the standalone tools or the
-/// dependency tools a daemon has, that the tool may make a request of:
-/// a kind, and how far into it the tool reaches.
-///
-/// It is an object of one member, named for the kind, holding the
-/// daemon's own grant for it: `{"accounts": {"actions": ["request"],
-/// "within": "any"}}`.
+/// A template's arguments, as an example of them.
+fn example() -> Value {
+    json!({
+        "structured_decision_agents": { "any_tags": ["structured-decisions"] },
+        "structured_decision_daemons": { "ids": [] },
+        "quota_usd": 2.5,
+        "requests": [{ "accounts": "any" }]
+    })
+}
+
+/// Some of what a daemon has that the tool may make a request of: an
+/// object of one member, named for the kind, whose value is how far
+/// into the kind the tool reaches, as `{"accounts": "any"}` or
+/// `{"agents": {"any_tags": ["oncall"]}}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Request {
-    /// Accounts: people, at their viewers.
-    Accounts(Over<Reach<accounts::Listed>>),
-    /// Agents.
-    Agents(Over<agents::Within>),
-    /// Standalone tools.
-    StandaloneTools(Over<standalone_tools::Within>),
-    /// Dependency tools.
-    DependencyTools(Over<dependency_tools::Within>),
-}
-
-/// What the tool may do over a kind, and how far it reaches.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-#[schemars(rename = "RequestOver{Within}")]
-pub struct Over<Within> {
-    /// What it may do: `["request"]`, and nothing else.
-    #[schemars(length(min = 1))]
-    pub actions: Vec<Action>,
-    /// How far it reaches, as the daemon's grant for the kind states
-    /// it: `"any"`, a list, or tags.
-    pub within: Within,
-}
-
-/// What the tool may do over those it may ask.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum Action {
-    /// Make a request of them.
-    Request,
+    /// Accounts, which are people at their viewers: `"any"`, a list as
+    /// `{"identities": [{"issuer": "…", "subject": "…"}]}`, or tags.
+    Accounts(Reach<accounts::Listed>),
+    /// Agents: `"any"`, `"attached"`, which is the agent the tool is
+    /// of, a list as `{"agents": [{"template": "…", "index": 0}]}`, or
+    /// tags.
+    Agents(agents::Within),
+    /// Standalone tools: `"any"`, a list as `{"tools": [{"template":
+    /// "…", "index": 0}]}`, or tags.
+    StandaloneTools(standalone_tools::Within),
+    /// Dependency tools: `"any"`, a list as `{"tools": [{"template":
+    /// "…", "owner": "template"}]}`, or tags.
+    DependencyTools(dependency_tools::Within),
 }
 
 impl From<Request> for Grant {
+    /// The daemon's grant it is: `request`, over that kind, that far.
     fn from(request: Request) -> Grant {
         match request {
-            Request::Accounts(over) => Grant::Accounts(accounts::Permission::Over { actions: over.actions.iter().map(|Action::Request| accounts::Over::Request).collect(), within: over.within }),
-            Request::Agents(over) => Grant::Agents(agents::Permission::Over { actions: over.actions.iter().map(|Action::Request| agents::Over::Request).collect(), within: over.within }),
-            Request::StandaloneTools(over) => Grant::StandaloneTools(standalone_tools::Permission::Over { actions: over.actions.iter().map(|Action::Request| standalone_tools::Over::Request).collect(), within: over.within }),
-            Request::DependencyTools(over) => Grant::DependencyTools(dependency_tools::Permission::Over { actions: over.actions.iter().map(|Action::Request| dependency_tools::Over::Request).collect(), within: over.within }),
+            Request::Accounts(within) => Grant::Accounts(accounts::Permission::Over { actions: vec![accounts::Over::Request], within }),
+            Request::Agents(within) => Grant::Agents(agents::Permission::Over { actions: vec![agents::Over::Request], within }),
+            Request::StandaloneTools(within) => Grant::StandaloneTools(standalone_tools::Permission::Over { actions: vec![standalone_tools::Over::Request], within }),
+            Request::DependencyTools(within) => Grant::DependencyTools(dependency_tools::Permission::Over { actions: vec![dependency_tools::Over::Request], within }),
         }
     }
 }
@@ -99,17 +99,30 @@ impl From<Request> for Grant {
 /// A thousandth of a US dollar: what money is counted in.
 pub type Mills = i64;
 
+/// The least a quota is, and the most, in US dollars: what the schema
+/// states of `quota_usd`.
+const QUOTA: (f64, f64) = (0.001, 1_000_000_000.0);
+
 impl Arguments {
-    /// The quota, in [`Mills`]. One that is not more than nothing, or
+    /// The quota, in [`Mills`]. One the schema would not take, or that
     /// is no number at all, is refused, with why.
     pub fn quota(&self) -> Result<Mills, String> {
-        let mills = (self.quota_usd * 1000.0).round();
-        if !mills.is_finite() || mills < 1.0 || mills > 1e12 {
+        if !self.quota_usd.is_finite() || self.quota_usd < QUOTA.0 || self.quota_usd > QUOTA.1 {
             return Err(format!("`quota_usd` is how many US dollars the agent may spend at X in 24 hours, from 0.001, and {} was given", self.quota_usd));
         }
         // In range, and whole.
         #[expect(clippy::cast_possible_truncation, reason = "checked to be within 1e12")]
-        Ok(mills as Mills)
+        Ok((self.quota_usd * 1000.0).round() as Mills)
+    }
+
+    /// The agents of this daemon a stage may ask, as the daemon's
+    /// grant states a reach over agents.
+    pub fn agents(&self) -> agents::Within {
+        match self.structured_decision_agents.clone() {
+            Reach::Any => agents::Within::Any,
+            Reach::Listed(listed) => agents::Within::Agents(listed.agents),
+            Reach::Tags(tags) => agents::Within::Only(tags),
+        }
     }
 }
 
@@ -117,39 +130,60 @@ impl Arguments {
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_arguments_are_read() {
-        let arguments: Arguments = serde_json::from_str(r#"{"structured_decision_agents":{"any_tags":["structured-decisions"]},"structured_decision_daemons":{"ids":[]},"quota_usd":2.5,"requests":[{"accounts":{"actions":["request"],"within":"any"}},{"agents":{"actions":["request"],"within":{"any_tags":["oncall"]}}}]}"#).expect("the arguments");
-        let grants: Vec<Grant> = arguments.requests.iter().cloned().map(Grant::from).collect();
-        assert_eq!(serde_json::to_value(&grants).expect("JSON"), serde_json::json!([{ "accounts": { "actions": ["request"], "within": "any" } }, { "agents": { "actions": ["request"], "within": { "any_tags": ["oncall"] } } }]));
-        assert_eq!(arguments.quota(), Ok(2500));
-        assert_eq!(serde_json::to_value(&arguments.structured_decision_agents).expect("JSON"), serde_json::json!({ "any_tags": ["structured-decisions"] }));
-        // The other daemons are optional, and a reach as a grant states one.
-        assert_eq!(serde_json::to_value(&arguments.structured_decision_daemons).expect("JSON"), serde_json::json!({ "ids": [] }));
-        // Both reaches are required, and either may be a list of none.
-        assert!(serde_json::from_str::<Arguments>(r#"{"structured_decision_agents":"any","quota_usd":1,"requests":[]}"#).is_err());
-        assert!(serde_json::from_str::<Arguments>(r#"{"structured_decision_daemons":"any","quota_usd":1,"requests":[]}"#).is_err());
-        assert!(serde_json::from_str::<Arguments>(r#"{"structured_decision_agents":{"agents":[]},"structured_decision_daemons":{"ids":[]},"quota_usd":1,"requests":[]}"#).is_ok());
-        for daemons in [r#""any""#, r#"{"ids":["3xK9"]}"#, r#"{"any_tags":["judges"]}"#] {
-            let given = format!(r#"{{"structured_decision_agents":"any","structured_decision_daemons":{daemons},"quota_usd":1,"requests":[]}}"#);
-            let arguments: Arguments = serde_json::from_str(&given).expect("the arguments");
-            assert_eq!(serde_json::to_value(&arguments.structured_decision_daemons).expect("JSON"), serde_json::from_str::<serde_json::Value>(daemons).expect("JSON"), "{daemons}");
+    /// Arguments that differ from the least there can be by `with`.
+    fn arguments(with: Value) -> Result<Arguments, serde_json::Error> {
+        let mut given = json!({ "structured_decision_agents": "any", "structured_decision_daemons": { "ids": [] }, "quota_usd": 1, "requests": [] });
+        for (member, value) in with.as_object().expect("an object") {
+            match value {
+                Value::Null => given.as_object_mut().expect("an object").remove(member),
+                value => given.as_object_mut().expect("an object").insert(member.clone(), value.clone()),
+            };
         }
-        assert_eq!(serde_json::from_str::<Arguments>(r#"{"structured_decision_agents":"any","structured_decision_daemons":{"ids":[]},"quota_usd":0.005,"requests":[]}"#).expect("the arguments").quota(), Ok(5));
-        // Each is required, and nothing else is taken.
-        assert!(serde_json::from_str::<Arguments>(r#"{"structured_decision_agents":"any","structured_decision_daemons":{"ids":[]},"requests":[]}"#).is_err());
-        assert!(serde_json::from_str::<Arguments>(r#"{"quota_usd":1,"requests":[]}"#).is_err());
-        assert!(serde_json::from_str::<Arguments>(r#"{"structured_decision_agents":"any","structured_decision_daemons":{"ids":[]},"quota_usd":1}"#).is_err());
-        assert!(serde_json::from_str::<Arguments>(r#"{"structured_decision_agents":"any","structured_decision_daemons":{"ids":[]},"quota_usd":1,"requests":[],"writes":"free"}"#).is_err());
-        // Only a request may be asked for.
-        assert!(serde_json::from_str::<Arguments>(r#"{"structured_decision_agents":"any","structured_decision_daemons":{"ids":[]},"quota_usd":1,"requests":[{"accounts":{"actions":["list"],"within":"any"}}]}"#).is_err());
+        serde_json::from_value(given)
     }
 
     #[test]
-    fn a_quota_is_more_than_nothing() {
-        for quota in ["0", "-1", "0.0001"] {
-            let arguments: Arguments = serde_json::from_str(&format!(r#"{{"structured_decision_agents":"any","structured_decision_daemons":{{"ids":[]}},"quota_usd":{quota},"requests":[]}}"#)).expect("the arguments");
-            assert!(arguments.quota().expect_err("refused").contains("from 0.001"), "{quota}");
+    fn the_arguments_are_read() {
+        let given = arguments(json!({ "structured_decision_agents": { "any_tags": ["structured-decisions"] }, "quota_usd": 2.5, "requests": [{ "accounts": "any" }, { "agents": { "any_tags": ["oncall"] } }, { "agents": "attached" }] })).expect("the arguments");
+        // A request is the daemon's grant to make one, over that kind, that far.
+        let grants: Vec<Grant> = given.requests.iter().cloned().map(Grant::from).collect();
+        assert_eq!(
+            serde_json::to_value(&grants).expect("JSON"),
+            json!([{ "accounts": { "actions": ["request"], "within": "any" } }, { "agents": { "actions": ["request"], "within": { "any_tags": ["oncall"] } } }, { "agents": { "actions": ["request"], "within": "attached" } }])
+        );
+        assert_eq!(given.quota(), Ok(2500));
+        assert_eq!(serde_json::to_value(given.agents()).expect("JSON"), json!({ "any_tags": ["structured-decisions"] }));
+        assert_eq!(serde_json::to_value(&given.structured_decision_daemons).expect("JSON"), json!({ "ids": [] }));
+        // Each reach is `"any"`, a list, or tags, and a list may be of none.
+        for (agents, daemons) in [(json!("any"), json!("any")), (json!({ "agents": [] }), json!({ "ids": [] })), (json!({ "agents": [{ "template": "aa11", "index": 0 }] }), json!({ "ids": ["3xK9"] })), (json!({ "all_tags": ["a"] }), json!({ "any_tags": ["judges"] }))] {
+            let given = arguments(json!({ "structured_decision_agents": agents, "structured_decision_daemons": daemons })).expect("the arguments");
+            assert_eq!((serde_json::to_value(given.agents()).expect("JSON"), serde_json::to_value(&given.structured_decision_daemons).expect("JSON")), (agents, daemons));
         }
+        // The agents a stage asks are never the tool's own: no word for them is taken.
+        for word in ["attached", "self", "never_active"] {
+            assert!(arguments(json!({ "structured_decision_agents": word })).is_err(), "{word}");
+        }
+        // Each is required, and nothing else is taken.
+        for member in ["structured_decision_agents", "structured_decision_daemons", "quota_usd", "requests"] {
+            assert!(arguments(json!({ member: null })).is_err(), "{member}");
+        }
+        assert!(arguments(json!({ "writes": "free" })).is_err());
+        // A request is a kind and a reach, and nothing beside: the old form, with its `actions`, is refused.
+        assert!(arguments(json!({ "requests": [{ "accounts": { "actions": ["request"], "within": "any" } }] })).is_err());
+        assert!(arguments(json!({ "requests": [{ "roles": "any" }] })).is_err());
+    }
+
+    #[test]
+    fn a_quota_is_what_the_schema_says_one_is() {
+        for quota in [json!(0), json!(-1), json!(0.0001), json!(0.0009), json!(1_000_000_001)] {
+            assert!(arguments(json!({ "quota_usd": quota })).expect("the arguments").quota().expect_err("refused").contains("from 0.001"), "{quota}");
+        }
+        assert_eq!((arguments(json!({ "quota_usd": 0.001 })).expect("the arguments").quota(), arguments(json!({ "quota_usd": 0.005 })).expect("the arguments").quota()), (Ok(1), Ok(5)));
+        // The schema states the same limits, and the example it gives is read.
+        let schema = serde_json::to_value(schemars::schema_for!(Arguments)).expect("JSON");
+        assert_eq!((schema["properties"]["quota_usd"]["minimum"].clone(), schema["properties"]["quota_usd"]["maximum"].clone()), (json!(0.001), json!(1_000_000_000.0)));
+        assert_eq!(schema["examples"], json!([example()]));
+        let read: Arguments = serde_json::from_value(example()).expect("the example is arguments");
+        assert_eq!(read.quota(), Ok(2500));
     }
 }
