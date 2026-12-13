@@ -549,8 +549,8 @@ App's balance, and when it is gone X refuses every agent's calls.
 - **A reply that says something is that tool's answer**, with the
   balance, whatever the balance is: it is for the agent to read. An
   empty one has the request made again where the balance is still
-  short. The wait ends as an error after its time: 300 seconds where
-  the call does not say, an hour at most.
+  short. The wait ends as an error after its time: half an hour
+  where the call does not say, two hours at most.
 
 ## 9. What it keeps
 

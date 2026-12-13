@@ -882,7 +882,7 @@ which X states at `GET /2/usage/credits`.
 ### Asking for credits
 
 ```json
-{ "minimum_usd": 5, "timeout_seconds": 900 }
+{ "minimum_usd": 5, "timeout_seconds": 3600 }
 ```
 ```json
 { "met": true, "balance": 12.4, "minimum": 5.0, "fetched": "2026-12-13T20:31:44Z" }
@@ -912,8 +912,8 @@ and waits for them.
 - **An empty reply is a person saying they are done.** X is asked,
   and where the balance is still short the request is made again.
 - **It answers `met` when the balance is enough.**
-- **`timeout_seconds` is how long it waits**: 300 where absent, 3600
-  at most. Where it runs out first, the call is an error that says
+- **`timeout_seconds` is how long it waits**: 1800 where absent, which
+  is half an hour, and 7200 at most. Where it runs out first, the call is an error that says
   what the balance is, the request is withdrawn, and the tool leaves
   the mode. Calling again asks again.
 - **One tool of the image shows the console at a time.** Another's

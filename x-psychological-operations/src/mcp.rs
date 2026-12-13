@@ -290,7 +290,7 @@ pub struct Credits {
     /// that was refused said it could cost, at least. From 0.001.
     pub minimum_usd: f64,
     /// How long, in seconds, to wait for a person to add credits: 1
-    /// to 3600. Absent, 300.
+    /// to 7200. Absent, 1800.
     #[serde(default)]
     pub timeout_seconds: Option<u64>,
 }
@@ -391,7 +391,7 @@ pub fn all() -> Vec<Tool> {
              Where the balance is that much already, it answers at once: `met`, `already`, the `balance` and the `minimum` in US dollars, and `fetched`, when X stated the balance. X is asked for it where what is kept is over 60 seconds old. \
              Otherwise people are asked, by a request that says how much to add and links to this tool's frontend, which then shows X's developer console for them to buy credits in. The call waits, asks X for the balance every 60 seconds, and at once when someone replies or says they are done, and answers `met` when it is enough. \
              A reply that says something ends the wait whatever the balance is, since it is for this agent to read: the answer is then content, first a text block of JSON with `met`, `replied`, the `balance`, the `minimum` and `fetched`, and then the reply as it was written. An empty reply only has the balance looked at, and the request made again where it is still short. \
-             After `timeout_seconds`, 300 where absent and 3600 at most, it is an error that says what the balance is; calling again asks again. One tool of this daemon shows the console at a time: another's call waits its turn, asking nobody, and still answers when the balance is enough. Refused where the balance is short and this tool is not idle. What X charges for stating the balance, if anything, is not counted.",
+             After `timeout_seconds`, 1800 where absent and 7200 at most, it is an error that says what the balance is; calling again asks again. One tool of this daemon shows the console at a time: another's call waits its turn, asking nobody, and still answers when the balance is enough. Refused where the balance is short and this tool is not idle. What X charges for stating the balance, if anything, is not counted.",
         ),
         tool::<Nothing>(
             "get_status",

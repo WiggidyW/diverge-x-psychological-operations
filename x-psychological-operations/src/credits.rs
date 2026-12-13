@@ -63,10 +63,10 @@ use crate::x::client::Failure;
 
 /// How long, in seconds, a call waits for a person where it does not
 /// say.
-pub const WAIT: u64 = 300;
+pub const WAIT: u64 = 1800;
 
 /// How long, in seconds, a call waits for a person at most.
-pub const LONGEST: u64 = 3600;
+pub const LONGEST: u64 = 7200;
 
 /// The least balance that may be asked for, and the most, in US
 /// dollars.
@@ -98,7 +98,7 @@ pub enum Answered {
 pub fn wait(seconds: Option<u64>) -> Result<Duration, String> {
     match seconds.unwrap_or(WAIT) {
         0 => Err("`timeout_seconds` is how long to wait for a person, and is at least 1".to_string()),
-        seconds if seconds > LONGEST => Err(format!("`timeout_seconds` is {LONGEST} at most, an hour, and {seconds} was asked for")),
+        seconds if seconds > LONGEST => Err(format!("`timeout_seconds` is {LONGEST} at most, two hours, and {seconds} was asked for")),
         seconds => Ok(Duration::from_secs(seconds)),
     }
 }
@@ -342,8 +342,9 @@ mod tests {
 
     #[test]
     fn what_is_asked_for_is_checked_and_said() {
-        assert_eq!((wait(None), wait(Some(1)), wait(Some(3600))), (Ok(Duration::from_secs(300)), Ok(Duration::from_secs(1)), Ok(HOUR)));
-        assert!(wait(Some(0)).expect_err("nothing").contains("at least 1") && wait(Some(3601)).expect_err("too long").contains("3600 at most"));
+        // Half an hour where it does not say, and two hours at most.
+        assert_eq!((wait(None), wait(Some(1)), wait(Some(3600)), wait(Some(7200))), (Ok(Duration::from_secs(1800)), Ok(Duration::from_secs(1)), Ok(HOUR), Ok(Duration::from_secs(7200))));
+        assert!(wait(Some(0)).expect_err("nothing").contains("at least 1") && wait(Some(7201)).expect_err("too long").contains("7200 at most, two hours"));
         assert_eq!((minimum(0.001), minimum(2.5), minimum(12.3456)), (Ok(1), Ok(2500), Ok(12_346)));
         for no in [0.0, -1.0, 0.0004, f64::NAN, f64::INFINITY, 2e9] {
             assert!(minimum(no).expect_err("no amount").contains("from 0.001"), "{no}");
