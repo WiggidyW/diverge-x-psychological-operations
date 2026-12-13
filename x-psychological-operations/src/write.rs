@@ -28,8 +28,8 @@ use serde_json::{Map, Value, json};
 use sqlx::PgPool;
 
 use crate::arguments::Mills;
-use crate::credentials;
-use crate::money::{self, BOOKMARK, CREATE, CREATE_WITH_LINK, INTERACT, UNDO, USER, usd};
+use crate::credentials::{self, Ready};
+use crate::money::{self, BOOKMARK, CREATE, CREATE_WITH_LINK, Hold, INTERACT, UNDO, USER, usd};
 use crate::read::{handle, post_id};
 use crate::state::State;
 use crate::store::failed;
@@ -120,7 +120,7 @@ struct Write<'a> {
 }
 
 /// Make a write, and answer what X did and what it cost.
-async fn write(state: &State, token: &str, write: Write<'_>, now: DateTime<Utc>) -> Result<(Value, Mills), Failure> {
+async fn write(state: &State, ready: &Ready, write: Write<'_>, now: DateTime<Utc>) -> Result<(Value, Mills), Failure> {
     let instance = state.store.instance(&state.client).await?;
     // Rule 3.
     if let Some((action, target, repeat)) = &write.once
@@ -128,8 +128,16 @@ async fn write(state: &State, token: &str, write: Write<'_>, now: DateTime<Utc>)
     {
         return Err(Failure::Broken(repeat.clone()));
     }
-    // Rule 5: held while X is asked, so that no call at once spends it.
-    let hold = state.holds.take(instance, state.own()?.quota, write.price, write.call, now).await?;
+    // Rule 5: held of the quota and taken from the App's balance while X is asked, so that no call at once spends it.
+    let hold = money::covered(state, ready, write.price, write.call, now).await?;
+    let written = sent(state, ready, &write, &hold, now).await;
+    hold.settled().await;
+    written
+}
+
+/// Ask X to make a write that `hold` covers: rules 3, 4 and 7.
+async fn sent(state: &State, ready: &Ready, write: &Write<'_>, hold: &Hold, now: DateTime<Utc>) -> Result<(Value, Mills), Failure> {
+    let instance = state.store.instance(&state.client).await?;
     // Kept before X is asked, so that of two at once one is refused.
     if let Some((action, target, repeat)) = &write.once
         && !keep(instance, action, target, now).await?
@@ -137,7 +145,7 @@ async fn write(state: &State, token: &str, write: Write<'_>, now: DateTime<Utc>)
         return Err(Failure::Broken(repeat.clone()));
     }
     // Rule 4.
-    match state.x.send(token, write.method, &write.path, write.body.as_ref()).await {
+    match state.x.send(&ready.account.access_token, write.method.clone(), &write.path, write.body.as_ref()).await {
         Ok(said) => {
             hold.spend(instance, write.call, write.price, now).await?;
             Ok((said, write.price))
@@ -177,7 +185,7 @@ pub async fn post(state: &State, posting: Posting<'_>, text: &str, now: DateTime
         Posting::Reply(id) => Some((crate::deliver::Kind::Reply, id)),
         Posting::Quote(id) => Some((crate::deliver::Kind::Quote, id)),
     };
-    let written = write(state, &ready.account.access_token, Write { call, price, once, method: Method::POST, path: "/tweets".to_string(), body: Some(body), by_hand: by_hand.is_some() }, now).await;
+    let written = write(state, &ready, Write { call, price, once, method: Method::POST, path: "/tweets".to_string(), body: Some(body), by_hand: by_hand.is_some() }, now).await;
     let mut of = Map::new();
     let cost = match (written, by_hand) {
         (Ok((said, cost)), _) => {
@@ -216,7 +224,7 @@ pub async fn act(state: &State, act: Act, id: &str, now: DateTime<Utc>) -> Resul
         Act::Repost => ("repost_post", INTERACT, "retweets", Some(("share", id, format!("this account quoted or reposted post {id} already, and does one of them, once"))), "reposted"),
         Act::Bookmark => ("bookmark_post", BOOKMARK, "bookmarks", None, "bookmarked"),
     };
-    let (_, cost) = write(state, &ready.account.access_token, Write { call, price, once, method: Method::POST, path: format!("/users/{me}/{at}"), body: Some(json!({ "tweet_id": id })), by_hand: false }, now).await?;
+    let (_, cost) = write(state, &ready, Write { call, price, once, method: Method::POST, path: format!("/users/{me}/{at}"), body: Some(json!({ "tweet_id": id })), by_hand: false }, now).await?;
     let mut of = Map::new();
     of.insert("post_id".to_string(), json!(id));
     of.insert(did.to_string(), json!(true));
@@ -243,7 +251,7 @@ pub async fn follow(state: &State, given: &str, undo: bool, now: DateTime<Utc>) 
     } else {
         Write { call, price: INTERACT, once: Some(("follow", &target, format!("this account follows @{handle} already"))), method: Method::POST, path: format!("/users/{me}/following"), body: Some(json!({ "target_user_id": user.id })), by_hand: false }
     };
-    let (_, cost) = write(state, &ready.account.access_token, made, now).await?;
+    let (_, cost) = write(state, &ready, made, now).await?;
     if undo {
         // Rule 2: it may be followed again.
         forget(instance, "follow", &target).await?;
@@ -271,6 +279,32 @@ mod tests {
         assert!(checked(&"é".repeat(280)).is_ok());
         assert!(checked(&"é".repeat(281)).expect_err("too long").to_string().contains("1 to 280 characters, and this is 281"));
         assert!(checked("  \n").is_err());
+    }
+
+    #[test]
+    fn the_apps_balance_covers_a_write_first_and_gets_back_what_x_refused() {
+        use crate::balance::tests::{has, set};
+        block_on(async {
+            let Some((state, fake)) = faked("write_balance").await else { return };
+            seed(&state, true, Some(at(7200))).await;
+            set(&state, 20, at(0)).await;
+            // A post costs 0.015, which the balance covers, and is left 0.005.
+            fake.answer(201, json!({ "data": { "id": "900" } }));
+            assert_eq!(post(&state, Posting::New, "hello", at(1)).await.expect("posted")["cost"], json!(0.015));
+            assert_eq!(has(&state).await.mills, 5);
+            // A like costs 0.015, which it does not cover: X is not asked, and the post may be liked later.
+            let refused = act(&state, Act::Like, "10", at(2)).await.expect_err("short").to_string();
+            assert!(refused.contains("the X App's credit balance does not cover this: `like_post` could cost 0.015 US dollars, and the balance is 0.005"), "{refused}");
+            assert_eq!((fake.count(), has(&state).await.mills, state.holds.held()), (1, 5, 0));
+            // What X refuses costs nothing: what was taken for it is put back.
+            set(&state, 100, at(2)).await;
+            fake.answer(403, json!({ "title": "Forbidden", "detail": "You are not permitted to perform this action." }));
+            assert!(act(&state, Act::Like, "10", at(3)).await.expect_err("refused").to_string().contains("status 403"));
+            assert_eq!(has(&state).await.mills, 100);
+            fake.answer(200, json!({ "data": { "liked": true } }));
+            act(&state, Act::Like, "10", at(4)).await.expect("liked");
+            assert_eq!((has(&state).await.mills, fake.count()), (85, 3));
+        });
     }
 
     #[test]

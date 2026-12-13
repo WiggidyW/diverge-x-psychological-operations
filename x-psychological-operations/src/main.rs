@@ -21,6 +21,7 @@
 
 mod arguments;
 mod asks;
+mod balance;
 mod cache;
 mod credentials;
 mod daemon;

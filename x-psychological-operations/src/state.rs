@@ -104,6 +104,9 @@ pub struct State {
     /// Held by whoever renews the account's token, so that one does at
     /// a time.
     pub renewing: tokio::sync::Mutex<()>,
+    /// Held by whichever of this tool's calls waits to ask X for the
+    /// App's balance, so that one does at a time.
+    pub balancing: tokio::sync::Mutex<()>,
 }
 
 impl State {

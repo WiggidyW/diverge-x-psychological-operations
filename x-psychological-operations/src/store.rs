@@ -7,7 +7,8 @@
 //!   is of: the X account and its tokens, what was spent, what was
 //!   done to which post, the psyops, and the queue.
 //! - **`Image`** is every tool's of this image, by its digest, on the
-//!   daemon: the X App, and the cache of what X answered.
+//!   daemon: the X App, the cache of what X answered, and the App's
+//!   credit balance at X, which every one of them spends from.
 //!
 //! The rules:
 //!
@@ -63,12 +64,14 @@ const INSTANCE: [&str; 13] = [
 ];
 
 /// The image's tables.
-const IMAGE: [&str; 3] = [
+const IMAGE: [&str; 4] = [
     // The X App: the newest row is the one read.
     "create table if not exists x_app (client_id text not null, client_secret text not null, saved_at timestamptz not null default now())",
     // What X answered, by a hash of what was asked.
     "create table if not exists x_cache (key bytea primary key, body bytea not null, fetched timestamptz not null)",
     "create index if not exists x_cache_fetched on x_cache (fetched)",
+    // An App's credit balance at X, and when X was asked for it.
+    "create table if not exists x_balance (app text primary key, mills bigint not null, fetched timestamptz not null)",
 ];
 
 /// What a database's failure says.

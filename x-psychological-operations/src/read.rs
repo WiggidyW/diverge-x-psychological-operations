@@ -334,7 +334,8 @@ pub async fn open_attachment(state: &State, id: &str, url: &str, age: u64, now: 
     Ok(vec![ContentBlock::text(of.to_string()), it])
 }
 
-/// `get_status`: whether X is set up, what was spent, and what waits.
+/// `get_status`: whether X is set up, what was spent, what the App
+/// has left at X, and what waits.
 pub async fn get_status(state: &State, now: DateTime<Utc>) -> Result<Value, Failure> {
     let image = state.store.image(&state.client).await?;
     let instance = state.store.instance(&state.client).await?;
@@ -355,6 +356,13 @@ pub async fn get_status(state: &State, now: DateTime<Utc>) -> Result<Value, Fail
     of.insert("held".to_string(), json!(usd(state.holds.held())));
     if let Some(frees) = money::frees(instance, now).await? {
         of.insert("frees".to_string(), json!(said(frees)));
+    }
+    // The App's balance, as it is kept: X is asked for nothing here.
+    if let Some(app) = &app
+        && let Some(balance) = crate::balance::kept(image, &app.client_id).await?
+    {
+        of.insert("balance".to_string(), json!(usd(balance.mills)));
+        of.insert("balance_fetched".to_string(), json!(said(balance.fetched)));
     }
     of.insert("queued".to_string(), json!(crate::queue::count(instance).await?));
     of.insert("write_queue".to_string(), json!(crate::deliver::count(instance).await?));
@@ -430,7 +438,7 @@ mod tests {
             // A post X does not have costs nothing.
             fake.answer(200, json!({ "errors": [{ "title": "Not Found Error", "detail": "Could not find tweet with id: [2]." }] }));
             assert!(get_post(&state, "2", false, 900, at(902)).await.expect_err("no post").to_string().contains("X has no post 2"));
-            assert_eq!(get_status(&state, at(902)).await.expect("the status"), json!({ "set_up": true, "account": "alice", "quota": 1.0, "spent": 0.01, "left": 0.99, "held": 0.0, "frees": "2027-01-16T08:00:00Z", "queued": 0, "write_queue": 0, "for_you": 0 }));
+            assert_eq!(get_status(&state, at(902)).await.expect("the status"), json!({ "set_up": true, "account": "alice", "quota": 1.0, "spent": 0.01, "left": 0.99, "held": 0.0, "frees": "2027-01-16T08:00:00Z", "balance": 999.99, "balance_fetched": said(at(crate::credentials::SEEDED.1)), "queued": 0, "write_queue": 0, "for_you": 0 }));
         });
     }
 
@@ -512,6 +520,41 @@ mod tests {
             fake.answer(200, posts(&[("4", "7", "d", 0)], None));
             assert_eq!(list_posts(&state, "search_posts", Posts::Search("btc"), listed(Some(100), false), 900, at(0)).await.expect("a page")["cost"], json!(0.005));
             assert_eq!(fake.calls(), [format!("GET {}", calls::search("eth", 40, None, true)), format!("GET {}", calls::search("btc", 100, None, false))]);
+        });
+    }
+
+    #[test]
+    fn the_apps_balance_covers_a_read_first_and_is_left_what_the_read_did_not_spend() {
+        use crate::balance::tests::{credits, has, set};
+        block_on(async {
+            let Some((state, fake)) = set_up("read_balance").await else { return };
+            set(&state, 300, at(0)).await;
+            // A page of 60 could cost 0.30, which the balance covers. It gives three posts, and the rest is put back.
+            fake.answer(200, posts(&[("1", "7", "a", 1), ("2", "7", "b", 2), ("3", "8", "c", 3)], None));
+            assert_eq!(list_posts(&state, "search_posts", Posts::Search("eth"), listed(Some(60), false), 900, at(1)).await.expect("a page")["cost"], json!(0.015));
+            assert_eq!(has(&state).await.mills, 285);
+            // A page of 100 could cost 0.50: the quota covers it, the balance does not, and X is not asked.
+            let refused = list_posts(&state, "search_posts", Posts::Search("btc"), listed(Some(100), false), 900, at(2)).await.expect_err("short").to_string();
+            assert!(refused.starts_with("the X App's credit balance does not cover this: `search_posts` could cost 0.5 US dollars, and the balance is 0.285, as X stated it at 2027-01-15T08:00:00Z.") && refused.contains("Call `request_credits` with a `minimum_usd` of 0.5 at least"), "{refused}");
+            assert_eq!((fake.count(), state.holds.held(), has(&state).await.mills), (1, 0, 285));
+            // What X refuses costs nothing, and all that was taken for it is put back.
+            fake.answer(401, json!({ "title": "Unauthorized", "detail": "Unauthorized" }));
+            assert!(get_post(&state, "9", false, 900, at(3)).await.expect_err("refused").to_string().contains("status 401"));
+            assert_eq!((has(&state).await.mills, state.holds.held()), (285, 0));
+            // What the cache answers takes nothing.
+            list_posts(&state, "search_posts", Posts::Search("eth"), listed(Some(60), false), 900, at(4)).await.expect("a page");
+            let status = get_status(&state, at(4)).await.expect("the status");
+            assert_eq!((status["balance"].clone(), status["balance_fetched"].clone(), status["spent"].clone()), (json!(0.285), json!("2027-01-15T08:00:00Z"), json!(0.015)));
+            // At 60 seconds the balance is old: X is asked for it first, and then for the read.
+            fake.answer(200, credits(0.1, 0.0));
+            fake.answer(200, posts(&[("5", "7", "e", 0)], None));
+            assert_eq!(get_post(&state, "5", false, 900, at(60)).await.expect("a post")["cost"], json!(0.005));
+            assert_eq!(has(&state).await, crate::balance::Balance { mills: 95, fetched: at(60) });
+            assert_eq!(fake.calls()[2..], [format!("GET {}", crate::balance::CREDITS), format!("GET {}", calls::post("5", false))]);
+            // One the quota does not cover is refused before the balance is looked at: nothing is taken from it.
+            let refused = list_posts(&state, "search_posts", Posts::Search("sol"), listed(Some(100), true), 900, at(61)).await.expect_err("too much").to_string();
+            assert!(refused.contains("the quota does not cover this"), "{refused}");
+            assert_eq!((has(&state).await.mills, fake.count()), (95, 4));
         });
     }
 

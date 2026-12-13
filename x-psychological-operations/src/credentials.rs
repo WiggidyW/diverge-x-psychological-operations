@@ -143,13 +143,20 @@ pub async fn ready(state: &State, now: DateTime<Utc>) -> Result<Ready, Failure> 
     Ok(Ready { app, account })
 }
 
-/// What a test sets X up with, in place of what will: an App, and an
-/// account whose token ends at `expires_at`.
+/// What a test's App has at X, and how long after a test's first
+/// second X is said to have stated it: far more than any test spends,
+/// and young at every time a test is at.
+#[cfg(test)]
+pub const SEEDED: (crate::arguments::Mills, i64) = (1_000_000, 1_000_000_000);
+
+/// What a test sets X up with, in place of what will: an App, with a
+/// balance at X, and an account whose token ends at `expires_at`.
 #[cfg(test)]
 pub async fn seed(state: &State, app: bool, account: Option<DateTime<Utc>>) {
     if app {
         let image = state.store.image(&state.client).await.expect("the image's database");
         sqlx::query("insert into x_app (client_id, client_secret) values ('app-1', 'secret-1')").execute(image).await.expect("an App");
+        sqlx::query("insert into x_balance (app, mills, fetched) values ('app-1', $1, $2)").bind(SEEDED.0).bind(crate::state::at(SEEDED.1)).execute(image).await.expect("a balance");
     }
     if let Some(expires_at) = account {
         let instance = state.store.instance(&state.client).await.expect("the instance's database");

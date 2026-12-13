@@ -5,10 +5,11 @@
 //!
 //! 1. **Answered from the cache where it can be.** That costs nothing,
 //!    and nothing is asked of X.
-//! 2. **Otherwise held of the quota first**: the most it could cost,
-//!    for as long as it takes. A read that what is left would not
-//!    cover is refused, and X is not asked. A read that is a part of
-//!    a call which holds for all its reads is covered by that hold.
+//! 2. **Otherwise covered first**: the most it could cost is held of
+//!    the quota and taken from the App's balance, for as long as it
+//!    takes. A read that either would not cover is refused, and X is
+//!    not asked. A read that is a part of a call which holds for all
+//!    its reads is covered by that hold.
 //! 3. **Then asked of X, charged, and kept.** What it cost is what X
 //!    gave back, each at its price: see [`cost`].
 
@@ -95,30 +96,36 @@ pub fn cost(body: &Value, kind: Kind) -> Mills {
 /// Make a read, at `now`: rules 1 to 3.
 pub async fn read(state: &State, ready: &Ready, asked: &Asked<'_>, now: DateTime<Utc>) -> Result<Got, Failure> {
     let image = state.store.image(&state.client).await?;
-    let instance = state.store.instance(&state.client).await?;
     let key = cache::key(&asked.path, asked.own.then_some(ready.account.user_id.as_str()));
     // Rule 1.
     if let Some((body, fetched)) = cache::get(image, &key, asked.age, now).await? {
         return Ok(Got { body, cached: true, fetched, cost: 0 });
     }
     // Rule 2.
-    let own;
-    let hold = match asked.hold {
+    match asked.hold {
         Some(hold) => {
             hold.covers(asked.most, asked.call)?;
-            hold
+            answered(state, ready, asked, hold, &key, now).await
         }
         None => {
-            own = state.holds.take(instance, state.own()?.quota, asked.most, asked.call, now).await?;
-            &own
+            let own = money::covered(state, ready, asked.most, asked.call, now).await?;
+            let got = answered(state, ready, asked, &own, &key, now).await;
+            own.settled().await;
+            got
         }
-    };
-    // Rule 3.
+    }
+}
+
+/// Ask X what `asked` reads, paid for from `hold`, and keep the
+/// answer under `key`: rule 3.
+async fn answered(state: &State, ready: &Ready, asked: &Asked<'_>, hold: &Hold, key: &[u8], now: DateTime<Utc>) -> Result<Got, Failure> {
+    let image = state.store.image(&state.client).await?;
+    let instance = state.store.instance(&state.client).await?;
     let body = state.x.get(&ready.account.access_token, &asked.path).await?;
     let cost = cost(&body, asked.kind);
     hold.spend(instance, asked.call, cost, now).await?;
     if cache::keepable(&body) {
-        cache::put(image, &key, &body, cache::BUDGET, now).await?;
+        cache::put(image, key, &body, cache::BUDGET, now).await?;
     }
     Ok(Got { body, cached: false, fetched: now, cost })
 }

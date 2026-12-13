@@ -34,6 +34,8 @@ pub enum Failure {
     NotSetUp(String),
     /// What is left of the quota does not cover the call.
     Quota(String),
+    /// The X App's credit balance does not cover the call.
+    Balance(String),
     /// X says to wait: rule 3.
     Wait {
         /// When X says the wait ends, where it says.
@@ -54,7 +56,7 @@ pub enum Failure {
 impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Failure::NotSetUp(what) | Failure::Quota(what) | Failure::Broken(what) => f.write_str(what),
+            Failure::NotSetUp(what) | Failure::Quota(what) | Failure::Balance(what) | Failure::Broken(what) => f.write_str(what),
             Failure::Wait { until: Some(until) } => write!(f, "X says to wait: it takes no more of this call until {}", until.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
             Failure::Wait { until: None } => f.write_str("X says to wait: it takes no more of this call for now, and does not say until when"),
             Failure::Refused { status, why } => write!(f, "X refused, with status {status}: {why}"),

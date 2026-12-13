@@ -27,6 +27,11 @@
 //!    time. So calls that run at once cannot together spend past the
 //!    quota: each was covered by what the others had not held. What a
 //!    call did not spend of its hold is free again when it ends.
+//! 8. **A call is covered by the quota, and then by the App's
+//!    balance**: see [`covered`], and [`balance`](crate::balance).
+//!    The quota is this agent's, and the balance every agent's. Both
+//!    are taken from by the most the call could cost before X is
+//!    asked, and both are left what it did not spend when it ends.
 
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -35,6 +40,9 @@ use chrono::{DateTime, TimeDelta, Utc};
 use sqlx::{PgPool, Row as _};
 
 use crate::arguments::Mills;
+use crate::balance::{self, Taken};
+use crate::credentials::Ready;
+use crate::state::State;
 use crate::store::failed;
 use crate::x::client::Failure;
 
@@ -122,8 +130,18 @@ impl Holds {
             return Err(Failure::Quota(format!("the quota does not cover this: `{call}` could cost {} US dollars, and {} is left of the {} this agent may spend at X in 24 hours.{holding}{frees}", usd(most), usd(free), usd(quota))));
         }
         *self.held.lock().unwrap_or_else(PoisonError::into_inner) += most;
-        Ok(Hold { holds: Arc::clone(self), left: AtomicI64::new(most) })
+        Ok(Hold { holds: Arc::clone(self), left: AtomicI64::new(most), spent: AtomicI64::new(0), taken: None })
     }
+}
+
+/// Cover `call`, which could cost `most`, at `now`: rule 8. The quota
+/// first, and then the App's balance, which X may be asked for. One
+/// that either does not cover is refused, and holds nothing.
+pub async fn covered(state: &State, ready: &Ready, most: Mills, call: &str, now: DateTime<Utc>) -> Result<Hold, Failure> {
+    let instance = state.store.instance(&state.client).await?;
+    let mut hold = state.holds.take(instance, state.own()?.quota, most, call, now).await?;
+    hold.taken = Some((balance::take(state, ready, most, call, now).await?, most));
+    Ok(hold)
 }
 
 /// What one call holds of the quota while it runs: rule 7. Let go of,
@@ -132,6 +150,11 @@ pub struct Hold {
     holds: Arc<Holds>,
     /// What it still holds.
     left: AtomicI64,
+    /// What it has spent.
+    spent: AtomicI64,
+    /// What it took of the App's balance, and how much, until that is
+    /// settled: rule 8.
+    taken: Option<(Taken, Mills)>,
 }
 
 impl Hold {
@@ -154,8 +177,20 @@ impl Hold {
     /// kept as spent first, and held no longer then.
     pub async fn spend(&self, instance: &PgPool, call: &str, mills: Mills, now: DateTime<Utc>) -> Result<(), String> {
         spend(instance, call, mills, now).await?;
+        self.spent.fetch_add(mills, Ordering::SeqCst);
         self.free(mills);
         Ok(())
+    }
+
+    /// The call has ended: the App's balance is left what the call
+    /// took of it and did not spend, and what is still held of the
+    /// quota is free again. Rule 8.
+    pub async fn settled(mut self) {
+        if let Some((taken, most)) = self.taken.take()
+            && let Err(why) = taken.settle(most - self.spent.load(Ordering::SeqCst)).await
+        {
+            unsettled(&why);
+        }
     }
 
     /// Hold `mills` less, or nothing where less than that is held.
@@ -172,7 +207,27 @@ impl Hold {
 impl Drop for Hold {
     fn drop(&mut self) {
         self.free(Mills::MAX);
+        // A call that ended without settling, as one that was
+        // cancelled does: it is settled all the same, by a task of
+        // its own.
+        if let Some((taken, most)) = self.taken.take()
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            let back = most - self.spent.load(Ordering::SeqCst);
+            runtime.spawn(async move {
+                if let Err(why) = taken.settle(back).await {
+                    unsettled(&why);
+                }
+            });
+        }
     }
+}
+
+/// A balance that could not be settled is said where a container's
+/// log is read. It is right again when X is next asked for it.
+fn unsettled(why: &str) {
+    use std::io::Write as _;
+    let _ = writeln!(std::io::stderr(), "the X App's balance was not settled after a call: {why}");
 }
 
 /// Keep that `call` spent `mills` at `now`, and forget what no longer

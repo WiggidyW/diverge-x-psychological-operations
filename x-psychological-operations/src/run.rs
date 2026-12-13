@@ -48,7 +48,7 @@ use sqlx::types::Json;
 use tokio::sync::Notify;
 
 use crate::arguments::Mills;
-use crate::money::usd;
+use crate::money::{self, usd};
 use crate::psyops::{self, Kept};
 use crate::rank::{self, Scored};
 use crate::state::State;
@@ -192,22 +192,28 @@ pub async fn gather(state: &State, name: &str, timeout: Duration, now: DateTime<
     }
     let running = begun(state, name)?;
     let work = async {
-        credentials::ready(state, now).await.map_err(|failure| failure.to_string())?;
-        // Rule 9: held before anyone is asked for anything.
-        let hold = state.holds.take(instance, state.own()?.quota, psyops::max_cost(&kept.psyop), "run_psyop_gather", now).await.map_err(|failure| failure.to_string())?;
-        // Rule 10.
-        let waited = crate::scroll::waited(state, &kept, timeout).await?;
-        let now = now + waited.took;
-        // The sign-in, as it is after the wait.
-        let gathered = match credentials::ready(state, now).await {
-            Ok(ready) => gather::gather(state, &ready, name, &kept.psyop, &hold, now).await.map_err(|failure| format!("gathering failed: {failure}")),
-            Err(failure) => Err(failure.to_string()),
-        };
-        // What a person saved was this gather's, and is nobody's now.
-        if waited.scrolled() {
-            crate::scroll::forgotten(instance).await?;
+        let ready = credentials::ready(state, now).await.map_err(|failure| failure.to_string())?;
+        // Rule 9: covered before anyone is asked for anything.
+        let hold = money::covered(state, &ready, psyops::max_cost(&kept.psyop), "run_psyop_gather", now).await.map_err(|failure| failure.to_string())?;
+        let gathered = async {
+            // Rule 10.
+            let waited = crate::scroll::waited(state, &kept, timeout).await?;
+            let now = now + waited.took;
+            // The sign-in, as it is after the wait.
+            let gathered = match credentials::ready(state, now).await {
+                Ok(ready) => gather::gather(state, &ready, name, &kept.psyop, &hold, now).await.map_err(|failure| format!("gathering failed: {failure}")),
+                Err(failure) => Err(failure.to_string()),
+            };
+            // What a person saved was this gather's, and is nobody's now.
+            if waited.scrolled() {
+                crate::scroll::forgotten(instance).await?;
+            }
+            Ok((gathered?, now))
         }
-        Ok((gathered?, now))
+        .await;
+        // What it took of the App's balance and did not spend is put back.
+        hold.settled().await;
+        gathered
     };
     let gathered = tokio::select! {
         gathered = work => gathered,
@@ -464,6 +470,45 @@ mod tests {
             assert_eq!(psyops::get(&state, "t").await.expect("a psyop").get("progress"), None);
             // It is let go of when it ends, however it ends.
             assert!(state.running.lock().expect("running").is_empty());
+        });
+    }
+
+    #[test]
+    fn a_gather_takes_the_most_it_could_cost_from_the_apps_balance_and_leaves_it_what_it_did_not_spend() {
+        use crate::balance::tests::{has, set};
+        block_on(async {
+            let Some((state, x)) = faked("run_balance").await else { return };
+            seed(&state, true, Some(at(172_800))).await;
+            state.mode.send_replace(crate::gate::Mode::Idle);
+            let _asks = state.asks_fake();
+            psyops::set(&state, "t", psyop(json!({ "sources": [{ "type": "timeline", "max_posts": 60 }] })), at(0)).await.expect("set");
+            psyops::set(&state, "fy", psyop(json!({ "sources": [{ "type": "for_you", "max_posts": 40 }] })), at(0)).await.expect("set");
+            // It could cost 0.30, and the balance is 0.29: nothing is gathered, X is asked nothing, and nothing is held.
+            set(&state, 290, at(0)).await;
+            let why = gather(&state, "t", HOUR, at(1)).await.expect_err("short");
+            assert!(why.contains("the psyop `t` gathered nothing: the X App's credit balance does not cover this: `run_psyop_gather` could cost 0.3 US dollars, and the balance is 0.29") && why.contains("`request_credits`"), "{why}");
+            assert_eq!((x.count(), state.holds.held(), has(&state).await.mills), (0, 0, 290));
+            // With 0.30 it is covered. It gives two posts, which cost 0.01, and the balance is left the rest.
+            set(&state, 300, at(1)).await;
+            x.answer(200, answered(&[("1", "7", "a", 0), ("2", "8", "b", 0)], None));
+            assert_eq!(gather(&state, "t", HOUR, at(2)).await.expect("gathered")["cost"], json!(0.01));
+            assert_eq!((has(&state).await.mills, state.holds.held()), (290, 0));
+            // One that waits for a person has taken what it could cost, 0.20, while it waits.
+            let waiting = {
+                let state = Arc::clone(&state);
+                tokio::spawn(async move { gather(&state, "fy", HOUR, at(3)).await })
+            };
+            while *state.mode.borrow() != crate::gate::Mode::Scroll {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert_eq!((has(&state).await.mills, state.holds.held()), (90, 200));
+            // Cancelled, it is put back, though the gather never came to its end.
+            cancel(&state, "fy", at(4)).await.expect("cancelled");
+            assert!(waiting.await.expect("the gather").expect_err("cancelled").contains("the run was cancelled"));
+            while has(&state).await.mills != 290 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert_eq!(state.holds.held(), 0);
         });
     }
 
