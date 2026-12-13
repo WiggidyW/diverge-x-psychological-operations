@@ -58,6 +58,9 @@ fn real(count: usize) -> f64 {
 /// What an agent is shown of a post, as a stage says to show it.
 async fn shown(state: &State, stage: &Stage, post: &Post) -> Vec<ContentBlock> {
     let mut text = String::new();
+    if stage.post_id {
+        text.push_str(&format!("Post {}, at {}\n", post.id, crate::deliver::address(&post.id)));
+    }
     if stage.author {
         match (&post.author, &post.author_name) {
             (Some(handle), Some(name)) => text.push_str(&format!("@{handle} ({name}):\n")),
@@ -284,6 +287,14 @@ mod tests {
             assert_eq!((serde_json::to_value(&put[0].0).expect("JSON"), put[0].1[0].as_text().expect("text").text.as_str()), (json!({ "template": "aa11", "index": 0 }), "How good?"));
             let Question::Score { id, instructions, levels } = &put[0].2[0] else { panic!("a score") };
             assert_eq!((id.as_str(), instructions[0].as_text().expect("text").text.as_str(), levels.len()), ("a", "@bob (Bob):\npost a\n[3 likes, 0 reposts, 0 replies, 0 quotes, 0 views]", 4));
+            // With `post_id`, a post begins with its id and where it is at X; a post whose author was not read is shown without one.
+            let mut unsigned = posts(&["77"]);
+            unsigned[0].author = None;
+            let located = a(json!({ "type": "rate", "agent": { "template": "aa11", "index": 0 }, "instructions": "How good?", "levels": ["bad", "good"], "post_id": true, "author": true }));
+            stage(&state, &located, unsigned).await.expect("staged");
+            let last = fake.put.lock().expect("the fake").last().expect("a decision").2.clone();
+            let Question::Score { instructions, .. } = &last[0] else { panic!("a score") };
+            assert_eq!(instructions[0].as_text().expect("text").text.as_str(), "Post 77, at https://x.com/i/web/status/77\npost 77");
             // Rule 3: one pool, each post as it was chosen: 1, 2 and 3 parts of 6.
             *fake.decider.lock().expect("the fake") = Some(deciding(|_| 0, |id| match id { "a" => 1.0, "b" => 2.0, _ => 3.0 }));
             let rank = a(json!({ "type": "rank", "agent": { "template": "aa11", "index": 0 }, "instructions": "Which?", "output_top": { "type": "fixed", "value": 2 } }));

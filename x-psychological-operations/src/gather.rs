@@ -20,6 +20,11 @@
 //!    them.
 //! 7. **A post is taken once**, from the first place it has in that
 //!    order, and never one the psyop delivered before.
+//! 11. **Who wrote the posts is read last, and only where a stage of
+//!     the psyop shows it**: the authors of the posts that were kept,
+//!     each once, a hundred to a read. X charges for each as for a
+//!     user. Where the quota does not cover them, the posts stay
+//!     without, and why is said.
 //! 8. **The For You source reads what a person scrolled past.** X's
 //!    API does not give that feed. The ids of the posts a person saw
 //!    in it are put in the instance's table `for_you` by whatever
@@ -45,7 +50,7 @@
 //!     first filter, since passing it costs nothing.
 
 use std::cmp::Reverse;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -278,7 +283,43 @@ pub async fn gather(state: &State, ready: &Ready, name: &str, psyop: &Psyop, hol
     let before = delivered(instance, name, &posts).await?;
     let mut seen = HashSet::new();
     posts.retain(|post| !before.contains(&post.id) && seen.insert(post.id.clone()));
+    // Rule 11.
+    if psyop.authors() {
+        signed(&with, &mut posts, &mut tally).await?;
+    }
     Ok(Gathered { posts, cost: tally.cost, stopped: tally.stopped })
+}
+
+/// Read who wrote `posts`, and state it on each: rule 11.
+async fn signed(with: &With<'_>, posts: &mut [Post], tally: &mut Tally) -> Result<(), Failure> {
+    let With { state, ready, hold, now, .. } = *with;
+    let mut ids: Vec<&str> = Vec::new();
+    for id in posts.iter().filter_map(|post| post.author_id.as_deref()) {
+        if read::user_id(id).is_ok() && !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    let mut authors = HashMap::new();
+    for asked in ids.chunks(100) {
+        let (users, got) = match patient(|| read::people(state, ready, "run_psyop_gather", Batch { ids: asked, media: false, age: cache::USUAL, hold: Some(hold) }, now)).await {
+            Ok(read) => read,
+            Err(Failure::Quota(why)) => {
+                // What ended the gathering first is what is said.
+                tally.stopped.get_or_insert(why);
+                break;
+            }
+            Err(other) => return Err(other),
+        };
+        tally.cost += got.cost;
+        authors.extend(users.into_iter().map(|user| (user.id, (user.handle, user.name))));
+    }
+    for post in posts.iter_mut() {
+        if let Some((handle, name)) = post.author_id.as_ref().and_then(|id| authors.get(id)) {
+            post.author = Some(handle.clone());
+            post.author_name.clone_from(name);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -359,6 +400,38 @@ mod tests {
             // Rule 1: again inside 15 minutes, it is all from the cache.
             let again = gather(&state, &ready, "eth", &it, &held(&state, &it, at(60)).await, at(60)).await.expect("gathered");
             assert_eq!((again.posts.len(), again.cost, fake.count()), (3, 0, 3));
+        });
+    }
+
+    #[test]
+    fn who_wrote_the_posts_is_read_only_where_a_stage_shows_it() {
+        use crate::x::model::people;
+        block_on(async {
+            let Some((state, fake)) = faked("gather_authors").await else { return };
+            seed(&state, true, Some(at(172_800))).await;
+            let ready = credentials::ready(&state, at(0)).await.expect("ready");
+            let stage = |author: bool| json!({ "type": "rate", "agent": { "template": "aa11", "index": 0 }, "instructions": "?", "levels": ["no", "yes"], "author": author });
+            // Rule 11: the authors of what was kept, each once, after the posts.
+            let it = psyop(json!({ "sources": [{ "type": "timeline", "max_posts": 10, "filter": { "min_likes": 1 } }], "stages": [stage(false), stage(true)] }));
+            fake.answer(200, answered(&[("1", "7", "a", 5), ("2", "8", "b", 0), ("3", "7", "c", 2), ("4", "9", "d", 3)], None));
+            fake.answer(200, people(&["7"]));
+            let gathered = gather(&state, &ready, "p", &it, &held(&state, &it, at(0)).await, at(0)).await.expect("gathered");
+            // The author of the post the filter ruled out is not read, and X has none of the id 9.
+            assert_eq!(fake.calls(), [format!("GET {}", calls::timeline("100", 10, None, false)), format!("GET {}", calls::users(&["7", "9"]))]);
+            assert_eq!(gathered.posts.iter().map(|post| (post.id.as_str(), post.author.as_deref(), post.author_name.as_deref())).collect::<Vec<_>>(), [("1", Some("user7"), Some("User 7")), ("3", Some("user7"), Some("User 7")), ("4", None, None)]);
+            // Four posts at 0.005, and the one author X gave at 0.010.
+            assert_eq!((gathered.cost, gathered.stopped.clone()), (30, None));
+            // A psyop none of whose stages shows it reads no author.
+            let plain = psyop(json!({ "sources": [{ "type": "timeline", "max_posts": 10 }], "stages": [stage(false)] }));
+            let gathered = gather(&state, &ready, "q", &plain, &held(&state, &plain, at(1)).await, at(1)).await.expect("gathered");
+            assert_eq!((gathered.posts.len(), gathered.posts[0].author.clone(), gathered.posts[0].author_id.as_deref(), fake.count()), (4, None, Some("7"), 2));
+            // Where what the gather holds does not cover the authors, the posts stay without, and why is said.
+            // It holds 0.06: a page of ten could cost 0.05, and gives six posts for 0.03; their six authors could cost 0.06.
+            fake.answer(200, answered(&[("11", "21", "e", 1), ("12", "22", "f", 1), ("13", "23", "g", 1), ("14", "24", "h", 1), ("15", "25", "i", 1), ("16", "26", "j", 1)], None));
+            let more = psyop(json!({ "sources": [{ "type": "search", "query": "x", "max_posts": 10, "filter": { "min_likes": 1 } }], "stages": [stage(true)] }));
+            let gathered = gather(&state, &ready, "r", &more, &short(&state, 60, at(2)).await, at(2)).await.expect("gathered");
+            assert_eq!((gathered.posts.len(), gathered.posts[0].author.clone(), gathered.cost, fake.count()), (6, None, 30, 3));
+            assert!(gathered.stopped.expect("why").contains("a read of `run_psyop_gather` could cost 0.06 US dollars, and 0.03 is left of what the call held"));
         });
     }
 

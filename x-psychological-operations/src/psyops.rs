@@ -201,13 +201,22 @@ pub struct Stage {
     /// than one pool holds: 1 to 10. Absent, 3.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rounds: Option<u64>,
-    /// Whether the agent is told who wrote each post.
+    /// Whether the agent is told each post's id and its address at
+    /// X: for an agent that can read a post from those. It costs
+    /// nothing.
+    #[serde(default)]
+    pub post_id: bool,
+    /// Whether the agent is told who wrote each post. X charges for
+    /// an author as for a user, so the gather reads the authors only
+    /// where a stage has this: 0.010 a post more.
     #[serde(default)]
     pub author: bool,
     /// Whether the agent is told each post's counts.
     #[serde(default)]
     pub metrics: bool,
-    /// Whether the agent is shown each post's pictures.
+    /// Whether the agent is shown each post's pictures. The gather
+    /// asks X for them only where a stage has this: up to 0.020 a
+    /// post more.
     #[serde(default)]
     pub images: bool,
     /// The least score a post passes with: 0 to 1.
@@ -311,12 +320,19 @@ impl Psyop {
     pub fn media(&self) -> bool {
         self.stages.iter().any(|stage| stage.images)
     }
+
+    /// Whether its gathering reads the posts' authors: where a stage
+    /// shows them.
+    pub fn authors(&self) -> bool {
+        self.stages.iter().any(|stage| stage.author)
+    }
 }
 
 /// The most one run of a psyop can cost at X, which is the most its
 /// gathering can: for each source, the most posts it can read, each
-/// with its pictures and videos where a stage shows them. Nothing
-/// else of a run is X's.
+/// with its pictures and videos where a stage shows them; and, where
+/// a stage shows who wrote a post, an author for each post it can
+/// keep. Nothing else of a run is X's.
 ///
 /// A source reads `max_posts` at most, save for what X's smallest page
 /// adds: a search is asked for 10 at least and mentions for 5, so the
@@ -334,7 +350,10 @@ pub fn max_cost(psyop: &Psyop) -> Mills {
                 SourceType::Mentions => Posts::Mentions.least(),
                 SourceType::Timeline | SourceType::ForYou => 1,
             } - 1;
-            money::of_posts(source.max_posts.unwrap_or(POSTS).saturating_add(past), psyop.media())
+            let most = source.max_posts.unwrap_or(POSTS);
+            // A source keeps `max_posts` at most, whatever its last page gave past them.
+            let authors = if psyop.authors() { money::of_users(most) } else { 0 };
+            money::of_posts(most.saturating_add(past), psyop.media()).saturating_add(authors)
         })
         .fold(0, Mills::saturating_add)
 }
@@ -555,6 +574,10 @@ pub mod tests {
         // A stage that shows pictures has every post asked with its media: four at most, at 0.005 each.
         let shown = psyop(json!({ "sources": [{ "type": "search", "query": "a", "max_posts": 11 }], "stages": [{ "type": "bare" }, { "type": "rate", "agent": { "template": "aa11", "index": 0 }, "instructions": "?", "levels": ["no", "yes"], "images": true }] }));
         assert_eq!((shown.media(), read.media(), max_cost(&shown)), (true, false, 20 * 25));
+        // A stage that shows who wrote a post has an author read for each post a source keeps.
+        let signed = psyop(json!({ "sources": [{ "type": "search", "query": "a", "max_posts": 11 }, { "type": "timeline" }], "stages": [{ "type": "rank", "agent": { "template": "aa11", "index": 0 }, "instructions": "?", "author": true, "post_id": true }] }));
+        assert_eq!((signed.authors(), read.authors(), max_cost(&signed)), (true, false, 20 * 5 + 11 * 10 + 100 * 5 + 100 * 10));
+        assert!(signed.stages[0].post_id && !read.stages[0].post_id);
         assert_eq!((read.sources[1].filter.as_ref().and_then(|filter| filter.min_likes), read.stages[1].output_top, read.stages[0].author), (Some(2), Some(Top::Fixed { value: 5 }), false));
         // The least there is to one: a source, and nothing else.
         let least = psyop(json!({ "sources": [{ "type": "timeline" }] }));
