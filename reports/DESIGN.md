@@ -198,6 +198,13 @@ tool, and it delivers to that agent.
   free, before it reads anything or asks anyone. Gathers that run at
   once each hold their own, so together they cannot spend past the
   quota.
+- **It takes as much from the X App's balance**, and is refused where
+  the balance does not cover it. The balance gets back what the
+  gather did not spend.
+- **Who wrote the posts is read last, and only where a stage shows
+  it**: the authors of the posts that were kept, each once, a hundred
+  to a read. So are the posts' pictures and videos asked for only
+  where a stage shows them.
 - **A person comes before X.** A gather with a `for_you` source waits
   for its posts before it reads its other sources, so that one nobody
   scrolls for has cost nothing.
@@ -285,9 +292,13 @@ each answered with numbers and never with words.
 - **`rank`** is one `choice` question for each pool. Its options are
   the pool's posts. The agent answers a probability for each option.
 - **The prompt is the stage's `instructions`.**
-- **A post is sent as its text.** `author`, `metrics` and `images`,
-  each `false` unless the stage says otherwise, add who wrote it, its
-  counts, and its pictures.
+- **A post is sent as its text.** `post_id`, `author`, `metrics` and
+  `images`, each `false` unless the stage says otherwise, add its id
+  and its address at X, who wrote it, its counts, and its pictures.
+- **`author` and `images` cost at X**, since a post is read without
+  either: where any stage has one, the gather reads it for every
+  post. `post_id` and `metrics` cost nothing. A video is sent as its
+  still.
 - **Several questions go in one decision**: `batch` posts for `rate`,
   20 where absent; every pool of a round for `rank`.
 
@@ -362,16 +373,26 @@ each answered with numbers and never with words.
 ### Reading
 
 The agent reads X as its account: a post, its replies, a search, its
-mentions, its timeline, a user, whom a user follows and is followed
-by, its bookmarks, and a post's pictures and videos.
+mentions, its timeline, a user, users by their ids, whom a user
+follows and is followed by, its bookmarks, and a post's pictures and
+videos.
+
+- **A post is read without its author.** X gives one beside a post
+  only when asked, and charges for it as for a user, which is twice
+  what the post costs. A post states its author's id, and the agent
+  reads the users of ids, a hundred at a time, for the posts whose
+  authors matter to it.
+- **A post's pictures and videos are read where the call asks for
+  them**, since X gives each beside the post too. Without, a post
+  states how many it has.
 
 ### Writing
 
 A post, a reply, a quote, a like, a repost, a bookmark, a follow and
 an unfollow.
 
-- **The agent writes freely**, up to its quota. Nothing waits for a
-  person.
+- **The agent writes freely**, up to its quota and the X App's
+  balance. Nothing waits for a person.
 - **A thing is done to a post once.** One like, one reply, and one
   quote or repost; one follow of a user, which an unfollow frees. A
   repeat is refused before anything is spent.
@@ -393,20 +414,24 @@ an unfollow.
 Every read of X's API is cached, as the whole of what X answered.
 
 - **It is in the image's database**, so every tool of the image shares
-  it: what one agent's tool read is what another's is answered, for
-  the same call.
+  what everyone may see: what one agent's tool read is what another's
+  is answered, for the same call.
 - **An entry is what X answered one address**, its path and its query.
   Every call of one endpoint asks the same fields, so a psyop's read
   and a tool's are one entry.
 - **"Who am I" is kept for each account apart.** A timeline, mentions
   and bookmarks are apart already: the account's id is in their
   address.
+- **So is a post read by its id**, and the list of whom a protected
+  account follows or is followed by. A post is read without its
+  author, so nothing says whether it is a protected account's, which
+  only that account's followers may see. A search gives only what
+  everyone may see, and is every tool's.
 - **A read is answered from the cache** where the entry is no older
   than the call accepts: 15 minutes, unless the call says otherwise,
   and 24 hours at most.
-- **Not kept:** an answer with nothing in it, an answer that is a
-  failure, and an answer that holds a post of a protected account,
-  which only that account's followers may see.
+- **Not kept:** an answer with nothing in it, and an answer that is a
+  failure.
 - **Pictures and videos are not cached.** They are fetched from their
   addresses, cost nothing at X, and would be most of the table.
 
@@ -445,24 +470,26 @@ X's pricing page stated them on 2026-12-11:
 - **A read is charged for what it gives back**, and not for the call:
   a search that gives 100 posts costs 0.50 for them, and one that
   gives none costs nothing.
-- **A post's author comes with it**, and is counted as a user read.
-  X's page does not say whether it charges for one. Counting it means
-  the tool never spends more than it says.
-- **X charges for one post or user once in a UTC day.** One that was
-  charged for costs nothing when X gives it again before midnight UTC.
-  X calls this a soft guarantee.
+- **What X gives beside a post is counted too**: a user at 0.010, and
+  a picture or a video at 0.005. X's page does not say that it
+  charges for them; others report that it has since 2026-11-22. So
+  the tool asks for no author, asks for pictures and videos only
+  where they are wanted, and counts what it is given.
+- **Nothing is counted as free.** X says it charges for one post or
+  user once in a UTC day, and calls that a soft guarantee. The tool
+  cannot know which X charged for: whatever else calls X with the App
+  is not seen here. So each is counted each time, and where X charged
+  less, the balance shows it when X is next asked.
 - **A read answered from the cache costs nothing.**
-- **The tool counts what each call costs**, by those prices and that
-  rule, and keeps every count: when, which call, and how much.
+- **The tool counts what each call costs**, by those prices, and
+  keeps every count: when, which call, and how much.
 - **The count is the tool's own.** X states no cost in its answers.
-- **What X charged for today is kept for the X App**, in the image's
-  database, since X bills the App: a post one agent's tool paid for
-  costs another's nothing that day.
 - **The quota is over the last 24 hours**, at every moment. What was
   spent leaves it 24 hours after it was spent.
 - **A call is refused where what is left would not cover the most it
-  could cost.** Of a list, that is its `count` posts and as many
-  authors. It is then charged what it did cost.
+  could cost.** Of a list, that is its `count` posts, each with four
+  pictures or videos where those are asked for. It is then charged
+  what it did cost.
 - **A call holds the most it could cost while it runs.** What is held
   is left to no other call, and holds are taken one at a time, in the
   tool's memory: a tool is one program for one agent. What a call did
@@ -475,11 +502,58 @@ X's pricing page stated them on 2026-12-11:
 - **Prices are in the image.** When X changes them, the image is
   released again.
 
+### The balance
+
+The quota is one agent's. What X takes from is not: X bills the
+account that registered the X App for every call made with it,
+whichever agent's account made the call. What is left there is the
+App's balance, and when it is gone X refuses every agent's calls.
+
+- **X states the balance**, at `GET /2/usage/credits`, as what was
+  bought and what was given. It states the cost of no call.
+- **The tool keeps what X states, in the image's database**: one
+  number for the App, and when X stated it. It keeps what was bought
+  and what was given together, which is below nothing where the App
+  owes.
+- **A call takes the most it could cost from it before X is asked**,
+  in one statement, where what is kept is under 60 seconds old and
+  covers it. The statement does the arithmetic: nothing reads the
+  balance to change it, so calls of many tools at once are all
+  counted, and none takes past it.
+- **One over 60 seconds old is asked of X first, by one tool at a
+  time.** Whoever needs it takes a Postgres advisory lock in the
+  image's database, looks again, since another may have asked
+  meanwhile, and only then asks X. It writes what X states less what
+  its call takes.
+- **When a call ends, what it took and did not spend is put back**,
+  in place. It is not put back where X was asked again since the
+  call began: X's figure took the count's place then, and putting
+  back would count it twice.
+- **So the balance is the tools' count for a minute at most.** Each
+  time X is asked, what X says replaces it: what else spent from the
+  App, and what X charged less for, are both in it.
+- **A call the balance does not cover is refused before X is asked**,
+  after the quota is looked at. The refusal says what the call could
+  cost and what the balance is, and names the tool that asks for
+  more.
+- **A balance X will not state refuses the call.**
+- **The agent asks a person for credits**, with a tool that says the
+  balance it wants and waits. Where the balance is short, the tool
+  goes into a mode of its own, [credits](#12-the-frontend): a request
+  stands that says how much to add, and the frontend shows X's
+  console. X is asked for the balance every 60 seconds, and at once
+  when the request is answered or a person says they are done.
+- **A reply that says something is that tool's answer**, with the
+  balance, whatever the balance is: it is for the agent to read. An
+  empty one has the request made again where the balance is still
+  short. The wait ends as an error after its time: 300 seconds where
+  the call does not say, an hour at most.
+
 ## 9. What it keeps
 
 | Where | What |
 |---|---|
-| The image's database | the X App's client id and secret, the cache, and which posts and users X charged the App for in the current UTC day |
+| The image's database | the X App's client id and secret, the cache, the App's balance at X and when X stated it, and the browser profile signed in at X's console |
 | This tool's database | the account and its tokens, the psyops and how each last ran, the queue, what each psyop delivered, what a failed stage was given, what was done to which post and user, what was spent in the last 24 hours, and the posts a person scrolled past that no psyop has taken |
 | Memory | the runs in progress |
 
@@ -532,21 +606,36 @@ The frontend is a browser, in the tool's container, shown in the page
 through VNC, with a draggable panel over it. It is built, and the
 image's document states it in full. In short:
 
-- **A tool is in one of five modes.** With no X App in the image, and
+- **A tool is in one of six modes.** With no X App in the image, and
   holding the image's lock, it is in **X App** mode: the browser is
   X's developer console, in a profile of its own. With an App and no
   account, it is in **Account** mode: the browser is x.com, in the
   agent's profile. Otherwise it is **idle**, and the browser is X,
   signed in as the agent's account, for a person to use.
-- **Two modes are an idle tool's.** In **Scroll** mode a psyop's
+- **Three modes are an idle tool's.** In **Scroll** mode a psyop's
   gather waits for a person to save posts from For You. In **Deliver**
   mode people are asked to post what waits in the write queue: the
   browser is at the front post's page, and the panel holds its text,
-  a Copy button and one button, Posted.
+  a Copy button and one button, Posted. In **Credits** mode people
+  are asked to add credits to the X App: the browser is X's console,
+  and the panel says how much to add and has one button, Check.
 - **The modes have an order**: the X App and the account, then
-  Scroll, then Deliver, then idle. A higher one takes a lower one's
-  place: a gather's scroll cuts a delivery off, and the delivery's
-  timer begins again for what is left.
+  Scroll and Credits, then Deliver, then idle. A higher one takes a
+  lower one's place: a gather's scroll or a request for credits cuts
+  a delivery off, and the delivery's timer begins again for what is
+  left. Scroll and Credits each wait for the tool to be idle, and
+  neither takes the other's place.
+- **Credits mode is not X App mode.** The browser is at the same
+  console, in the same profile, and nothing of the App is asked for
+  or taken: the App is registered once.
+- **The console's sign-in is kept**, in the image's database, when
+  its browser ends, once an App is saved, and put back each time a
+  tool's browser starts at the console. It is the sign-in of the
+  account that pays, and is removed from the container once kept.
+- **One tool of the image shows the console at a time**, by the same
+  lock that decides which one asks for the X App. Another that wants
+  credits asks nobody and watches the balance, which the first is
+  having raised.
 - **One psyop is scrolled for at a time**, and another's gather waits
   in line until the one before it has ended.
 - **A request stands while a mode asks for something**, as the grok
@@ -577,11 +666,16 @@ image's document states it in full. In short:
    bookmarks, follows or likes by.
 3. **What X charges for a like, a repost, a follow and an unfollow.**
    Its price list names none of them.
-4. **Whether X charges for a post's author.** The tool's count is
-   exact only once that is known, and it can be known by comparing a
-   count with the balance X states.
+4. **Whether X charges for what it gives beside a post**: its
+   author, and its pictures and videos. The tool asks for no author,
+   and counts a picture or a video at 0.005. It can be known by
+   comparing a count with the balance X states.
 5. **What makes a post one "with a URL"**, which costs thirteen times
    another. The tool takes it to be any text X would make a link of.
 6. **What a reply to a post that mentions the account costs.** X has a
    lower price, 0.010, for a post it calls summoned, and does not say
    here what makes one.
+7. **Whether X states the App's balance to an agent's account's
+   token**, what it charges for stating it, and how soon the balance
+   shows a call. Where X does not state it, every call that spends is
+   refused: it is the first thing to try against X.

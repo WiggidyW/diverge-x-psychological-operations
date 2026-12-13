@@ -17,8 +17,9 @@ writes to it, within a quota of dollars a day, and makes psyops:
 pipelines that gather posts, have another agent rank them with a
 structured decision, and put what passes in the agent's queue.
 
-- **32 tools**: 11 that read X, 8 that write to it, and 13 of its own
-  for its status, its queue, its write queue and its psyops.
+- **34 tools**: 12 that read X, 8 that write to it, and 14 of its own
+  for its status, its credits, its queue, its write queue and its
+  psyops.
 - **A reply or a quote X's API refuses is posted by a person**: it
   waits in the write queue, and 5 minutes after the last one joined,
   people are asked to post what waits, in the frontend.
@@ -29,6 +30,15 @@ structured decision, and put what passes in the agent's queue.
   minutes unless a call says otherwise and a day at most.
 - **Every call says what it cost**, by X's price list, and what is
   left of the quota.
+- **A post is read without its author**, whom X charges for as for a
+  user: a post states its author's id, and `get_users` reads the
+  users of ids. A post's pictures and videos are read only where
+  asked.
+- **Every agent's tool spends from the X App's one balance at X.**
+  The tool keeps what X states of it, asks X again when that is over
+  a minute old, and refuses a call it does not cover.
+- **`request_credits` asks a person to add credits, and waits**: the
+  frontend then shows X's console, signed in as it was last left.
 - **Its frontend is a browser**, in the tool's container, with a
   panel of steps over it: a person registers the X App there, once
   for every agent, and signs each agent's account in. The tool asks

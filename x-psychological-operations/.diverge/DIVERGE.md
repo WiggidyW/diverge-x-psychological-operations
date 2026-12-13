@@ -465,6 +465,11 @@ writes to it, within a quota of dollars, and makes **psyops**:
 pipelines that gather posts, have another agent rank them, and put
 what passes in the agent's queue.
 
+**Every agent's tool spends from one balance**: the credits of the X
+App at X, which a person buys. The tool keeps what X states of it,
+refuses a call it does not cover, and has an agent
+[ask a person for more](#asking-for-credits).
+
 **A person sets it up in [its frontend](#the-frontend)**, which is a
 browser: they register an X App there, once for every agent's tool on
 the daemon, and sign each agent's account in. Until that is done, the
@@ -535,7 +540,8 @@ browser is at is the tool's mode:
 | **Account** | there is an X App, and this agent has no account, or its sign-in lapsed | x.com, in the agent's profile | the person has approved the app, and clicks Done |
 | **Idle** | neither is needed | x.com's home, in the agent's profile | never |
 | **Scroll** | idle, and a psyop's gather waits for posts from For You | the same as idle | enough posts are saved, or the gather's time runs out |
-| **Deliver** | idle, replies or quotes wait in the write queue, their timer has run out, and no gather is scrolled for | the front one's page on X | a person has posted them all, or a gather's scroll takes its place |
+| **Deliver** | idle, replies or quotes wait in the write queue, their timer has run out, and no gather is scrolled for | the front one's page on X | a person has posted them all, or a gather's scroll or a request for credits takes its place |
+| **Credits** | idle, the agent called `request_credits`, the X App's balance is short of what it asked for, and no other tool of the image shows the console | X's developer console, in the console's profile, signed in as it was last left | the balance is enough, a person's reply says something, or the call's time runs out |
 
 Idle, there is no panel: the frontend is X, signed in as the agent's
 account, for a person to use as they like.
@@ -565,8 +571,13 @@ itself once the app is saved.
   account X approved, and the person clicks Done, or Not this
   account.
 - **The developer account need not be an agent's account.** The
-  console is opened in a profile of its own, which is thrown away
-  once the app is saved.
+  console is opened in a profile of its own, which is kept once the
+  app is saved: see [the browser](#the-browser).
+- **To add credits**, the person buys them in X's developer console,
+  which the browser is at, and clicks **Check**. The panel says how
+  much to add, what the balance is, and what is wanted. It takes
+  nothing else: the X App is not asked for there, and cannot be
+  changed there. See [asking for credits](#asking-for-credits).
 - **The tool asks X for what its calls need**: to read and write
   posts, to read users, to read and write likes, follows and
   bookmarks, and to renew its token. No direct messages.
@@ -588,6 +599,8 @@ to this frontend.
   done. One the daemon would not take is made again after 30.
 - **It is withdrawn the moment what it asks for is saved.**
 - **An account X will not renew the token of is asked for again.**
+- **Credits are asked for only when the agent asks**, with
+  `request_credits`: see [asking for credits](#asking-for-credits).
 
 ### The browser
 
@@ -600,6 +613,14 @@ to this frontend.
 - **The agent's sign-in at x.com is kept.** When the browser has
   ended, the agent's profile is packed, without its caches, into the
   instance's database, and put back before the browser next starts.
+- **The console's sign-in is kept too**, for every tool of the image.
+  It is the sign-in of the account that registered the X App, which
+  is the one that buys its credits. When the console's browser has
+  ended, and an app is saved, its profile is packed into the image's
+  database, beside the app, and removed from the container. It is put
+  back each time a tool's browser starts at the console, so a person
+  who adds credits finds the console signed in. One tool of the image
+  shows the console at a time.
 - **A browser, a window manager or a display that ends while someone
   looks is started again.**
 - **The page states the memory the container holds**, at its lower
@@ -607,6 +628,9 @@ to this frontend.
 - **Whoever may open the frontend may act as the agent's account.**
   That is the daemon's `frontend` grant over this tool, and the tool
   asks nothing more.
+- **Whoever may open the frontend of a tool that asks for credits
+  sees X's console signed in**, as the account that pays. That is the
+  same grant, over whichever agent's tool is asking.
 
 ## Credentials
 
@@ -654,30 +678,35 @@ more table, for as long as a gather takes.
 | tool | what it does | X charges |
 |---|---|---|
 | `get_me` | the account this agent is | 0.010 |
-| `get_post` | one post | 0.005, and 0.010 for its author |
-| `list_replies` | the direct replies to a post, of the last seven days | 0.005 a post of the conversation, 0.010 an author |
-| `search_posts` | X's recent search | 0.005 a post, 0.010 an author |
-| `list_mentions` | the posts that mention the account | 0.005 a post, 0.010 an author |
-| `list_timeline` | the account's home timeline | 0.005 a post, 0.010 an author |
+| `get_post` | one post | 0.005, and 0.005 for each picture or video asked for |
+| `list_replies` | the direct replies to a post, of the last seven days | 0.005 a post of the conversation |
+| `search_posts` | X's recent search | 0.005 a post |
+| `list_mentions` | the posts that mention the account | 0.005 a post |
+| `list_timeline` | the account's home timeline | 0.005 a post |
 | `get_user` | a user, by its handle | 0.010 |
-| `list_following` | whom a user follows | 0.010 a user |
-| `list_followers` | who follows a user | 0.010 a user |
-| `list_bookmarks` | the account's bookmarks | 0.005 a post, 0.010 an author |
-| `open_attachment` | a picture or a video of a post, to look at | what `get_post` does |
+| `get_users` | users, by their ids: who wrote a post | 0.010 a user |
+| `list_following` | whom a user follows | 0.010 a user, and 0.010 for the user asked of |
+| `list_followers` | who follows a user | 0.010 a user, and 0.010 for the user asked of |
+| `list_bookmarks` | the account's bookmarks | 0.005 a post |
+| `open_attachment` | a picture or a video of a post, to look at | 0.005, and 0.005 for each picture or video the post has |
 | `create_post` | posts | 0.015, or 0.200 with a link |
 | `reply_to_post` | replies to a post, once | 0.015, or 0.200 with a link |
 | `quote_post` | quotes a post, once | 0.015, or 0.200 with a link |
 | `like_post` | likes a post, once | 0.015 |
 | `repost_post` | reposts a post, once | 0.015 |
 | `bookmark_post` | bookmarks a post | 0.005 |
-| `follow_user` | follows a user, once | 0.015 |
-| `unfollow_user` | unfollows a user | 0.010 |
+| `follow_user` | follows a user, once | 0.015, and 0.010 for the user |
+| `unfollow_user` | unfollows a user | 0.010, and 0.010 for the user |
+
+The six that read posts take `media`: with it, each post's pictures
+and videos are asked for too, at 0.005 each.
 
 ### Everything else
 
 | tool | what it does |
 |---|---|
-| `get_status` | whether X is set up, what was spent, what is left, what calls that run now hold of it, how many posts are queued, how many posts are saved from For You |
+| `get_status` | whether X is set up, what was spent, what is left, what calls that run now hold of it, the X App's balance, how many posts are queued, how many posts are saved from For You |
+| `request_credits` | has a person bring the X App's balance to an amount, and waits for them |
 | `list_delivery_queue` | the posts in the queue |
 | `mark_delivery_handled` | removes posts from the queue |
 | `list_write_queue` | the replies and quotes X would not take, which wait for a person to post |
@@ -691,25 +720,35 @@ more table, for as long as a gather takes.
 | `run_psyop_cancel` | scraps a psyop's run |
 | `list_structured_decision_agents` | the agents a stage may ask |
 
-None of these calls X, save `run_psyop_gather`, whose gathering is paid for
-as any read is.
+None of these calls X, save `run_psyop_gather`, whose gathering is
+paid for as any read is, and `request_credits`, which asks X what the
+balance is.
 
 ## Reading
 
 ```json
-{ "post_id": "1894512345678901234", "max_age_seconds": 60 }
+{ "post_id": "1894512345678901234", "media": true, "max_age_seconds": 60 }
 ```
 
 ```json
-{ "id": "1894512345678901234", "author": "vitalikbuterin", "author_name": "vitalik.eth", "text": "…", "created_at": "2026-12-11T09:12:00Z",
+{ "id": "1894512345678901234", "author_id": "295218901", "text": "…", "created_at": "2026-12-11T09:12:00Z",
   "likes": 5210, "reposts": 410, "replies": 388, "quotes": 61, "views": 901222,
-  "media": [{ "type": "photo", "url": "https://pbs.twimg.com/media/….jpg" }],
+  "media_count": 1, "media": [{ "type": "photo", "url": "https://pbs.twimg.com/media/….jpg" }],
   "in_reply_to": "1894500000000000000",
-  "cost": 0.015, "left": 2.485, "cached": false, "fetched": "2026-12-11T20:15:02Z" }
+  "cost": 0.01, "left": 2.49, "cached": false, "fetched": "2026-12-11T20:15:02Z" }
 ```
 
 - **Every read states `cost` and `left`**, in US dollars, and
   `cached` and `fetched`.
+- **A post states who wrote it as `author_id`, and nothing else of
+  them.** X gives a post's author beside it only when asked, and
+  charges for one as for a user: twice what the post costs. So no
+  read of posts asks for authors. `get_users` reads the users of ids,
+  100 at most, for the posts whose authors matter.
+- **`media`**, `true` or `false`, and `false` where absent, has X
+  asked for each post's pictures and videos, which it gives beside
+  the post: 0.005 each, and a post has 4 at most. Without it a post
+  states `media_count`, how many it has, and no `media`.
 - **`max_age_seconds`** is how old an answer from the cache may be:
   900 where absent, 86400 at most, and `0` always asks X.
 - **A list** takes `count`, 20 where absent and 100 at most, and
@@ -718,27 +757,36 @@ as any read is.
   `list_replies`, and 5 at least for `list_mentions`, which are the
   fewest X gives a page of.
 - **A handle** is given with or without its `@`.
+- **`get_users`** answers `users`, in the order asked, and `missing`,
+  the ids X has no user of. An id named twice is asked for once.
 - **`open_attachment`** answers content: a text block that says of
-  it, then the picture or the video. Only an address the post itself
-  has is fetched.
+  it, then the picture or the video. It reads the post with its
+  media, whatever `get_post` was asked. Only an address the post
+  itself has is fetched.
 - **X saying to wait** is an error that says until when.
 
 ## The cache
 
 Every read of X's API is kept, as the whole of what X answered, in
-the image's database. So every tool of the image shares it: what one
-agent's tool read is what another's is answered, for the same call,
-and it costs neither anything.
+the image's database. What everyone may see is every tool's of the
+image: what one agent's tool read is what another's is answered, for
+the same call, and it costs neither anything.
 
 - **An entry is what X answered one address.** Every call of one
   endpoint asks the same fields, so a psyop's read and a tool's are
-  one entry.
-- **`get_me` is kept for each account apart.** A timeline, mentions
-  and bookmarks are apart already: the account's id is in their
-  address.
+  one entry. A read with `media` and one without are two.
+- **Every tool's:** a search, the replies to a post, a user by its
+  handle, and users by their ids. A search gives only what everyone
+  may see.
+- **The account's alone:** `get_me`; a post read by its id, and a
+  psyop's `for_you` posts, which are read by id; and whom a protected
+  account follows or is followed by. A post is read without its
+  author, so nothing says whether it is a protected account's, which
+  only that account's followers may see.
+- **A timeline, mentions and bookmarks are apart already**: the
+  account's id is in their address.
 - **Not kept:** an answer with nothing in it, an answer that is a
-  failure, an answer over 1 MiB, and an answer that holds a post of a
-  protected account.
+  failure, and an answer over 1 MiB.
 - **Pictures and videos are not kept.**
 - **It is cleaned when it is written to**, which is the only time it
   grows: every entry older than 24 hours is deleted, and then the
@@ -750,30 +798,142 @@ X sells its API by use, and states no cost in its answers. The tool
 counts what each call costs, by X's price list as X's pricing page
 stated it on 2026-12-11.
 
-- **A read is charged for each post and each user X gives back**, a
-  post's author among them, and not for the call.
-- **X charges an X App for one post or user once in a UTC day.** The
-  image's database keeps which it charged for today, so one that was
-  paid for costs nothing again that day, to any tool of the image.
+| What X gives back, or takes | Counted at |
+|---|---|
+| a post | 0.005 |
+| a user | 0.010 |
+| a picture or a video beside a post | 0.005 |
+| a post made, a reply, a quote | 0.015, or 0.200 with a link |
+| a like, a repost, a follow | 0.015 |
+| an unfollow | 0.010 |
+| a bookmark | 0.005 |
+
+- **A read costs what X gave back**, each thing at its price, and
+  not the call.
+- **Nothing is counted as free.** X says it charges an X App for one
+  post or user once in a UTC day, and calls that no promise; and
+  whatever else calls X with the app is not seen here. So every post
+  and user X gives is counted, each time. Where X did charge less,
+  [the balance](#the-balance) shows it when X is next asked.
 - **A read answered from the cache costs nothing.**
 - **A write is charged its price once, when X takes it.** One X
   refuses costs nothing.
-- **The quota is over the last 24 hours**, at every moment: what was
-  spent leaves it 24 hours after it was spent.
-- **A call is refused where what is left would not cover the most it
-  could cost**: of a list, `count` posts and as many authors.
+- **A call is covered twice before X is asked**: by the agent's
+  quota, and then by the X App's balance. One that either does not
+  cover at the most it could cost is refused. Of a list, the most is
+  `count` posts, each with 4 pictures or videos where `media` is
+  asked.
+- **Prices are in the image.** When X changes them, the image is
+  released again.
+
+### The quota
+
+`quota_usd` is the most this agent may spend at X in any 24 hours.
+
+- **It is over the last 24 hours**, at every moment: what was spent
+  leaves it 24 hours after it was spent.
 - **A call holds the most it could cost while it runs**, and what one
   call holds is left to no other. Holds are taken one at a time, so
   calls that run at once cannot together spend past the quota. What a
   call did not spend of its hold is free again when it ends.
   `get_status` states what is held now, as `held`.
-- **Prices are in the image.** When X changes them, the image is
-  released again.
+- **What a refusal says**: what the call could cost, what is left,
+  what is held, and when the oldest spending leaves the 24 hours.
+
+### The balance
+
+X bills one account for every call made with the X App, whichever
+agent's account made it. What is left there is the app's **balance**,
+which X states at `GET /2/usage/credits`.
+
+- **It is kept in the image's database**, for every tool of the
+  image: one number, and when X stated it. It is what X states as
+  bought and as given, together, so it is below nothing where the
+  app owes: X's own total hides a debt, which what is bought next
+  pays first.
+- **A call takes the most it could cost from it, in one statement**,
+  where what is kept is under 60 seconds old and covers it.
+- **One over 60 seconds old is asked of X first**, by one tool at a
+  time: whoever needs it takes a lock in the image's database, looks
+  again, and only then asks. What X states is written, less what the
+  call takes.
+- **When the call ends, what it took and did not spend is put back.**
+  A call X refused gets all of it back. It is not put back where X
+  was asked again since the call began: X's figure took the tool's
+  count's place then.
+- **The balance is the tool's count for a minute at most.** Each
+  time X is asked, what the tools counted since is replaced by what
+  X says, so what else spends from the app, and what X charged less
+  for, are both in it.
+- **A call it does not cover is refused**, and X is not asked for
+  it:
+
+  ```
+  the X App's credit balance does not cover this: `search_posts` could cost 0.5 US dollars, and the balance is 0.285, as X stated it at 2026-12-13T20:15:02Z. Every agent of this tool spends from that one balance. Call `request_credits` with a `minimum_usd` of 0.5 at least: it asks a person to add credits at X, and waits for them
+  ```
+
+- **Where X will not state the balance, the call is refused**, with
+  X's reason: nothing is spent from a balance that is not known.
+- **`get_status` states it** as `balance`, with `balance_fetched`,
+  as kept. It asks X nothing.
+- **The quota is looked at first.** A call the quota refuses takes
+  nothing from the balance.
+
+### Asking for credits
+
+```json
+{ "minimum_usd": 5, "timeout_seconds": 900 }
+```
+```json
+{ "met": true, "balance": 12.4, "minimum": 5.0, "fetched": "2026-12-13T20:31:44Z" }
+```
+
+`request_credits` has a person bring the balance to `minimum_usd`,
+and waits for them.
+
+- **Where the balance is that much, it answers at once**, with
+  `already`. X is asked where what is kept is over 60 seconds old.
+- **Otherwise the tool goes into credits mode**, where it is idle or
+  delivering its write queue. A request stands, of whoever the
+  template's `requests` reach, that says how much to add, what the
+  balance is and what is wanted, with a link to the frontend. It is
+  made again when what is short changes.
+- **Its frontend shows X's developer console**, signed in as it was
+  last left, with a panel that says how much to add and has a
+  **Check** button. The mode takes nothing of the X App.
+- **X is asked for the balance every 60 seconds**, and at once when
+  someone answers the request or clicks **Check**.
+- **A reply that says something is the tool's answer.** The wait
+  ends, whatever the balance is, and the answer is content: first a
+  text block of JSON with `met`, `replied`, the `balance`, the
+  `minimum` and `fetched`, and then the reply as it was written. It
+  is for the agent to read: a person who will not add credits says so
+  there.
+- **An empty reply is a person saying they are done.** X is asked,
+  and where the balance is still short the request is made again.
+- **It answers `met` when the balance is enough.**
+- **`timeout_seconds` is how long it waits**: 300 where absent, 3600
+  at most. Where it runs out first, the call is an error that says
+  what the balance is, the request is withdrawn, and the tool leaves
+  the mode. Calling again asks again.
+- **One tool of the image shows the console at a time.** Another's
+  call asks nobody and shows nothing: it watches the balance, which
+  the first is having raised, answers when it is enough, and takes
+  its turn at the console when the first has ended.
+- **One call of a tool asks at a time.** Another waits for it, within
+  its own time.
+- **Refused where the balance is short and the tool is not idle**: a
+  gather that waits for a person to scroll has the browser. While
+  credits are asked for, a gather that needs scrolling is refused.
+- **While the request stands, the tool is kept running**, as the
+  daemon keeps any tool whose request is open.
+- **What X charges for stating the balance, if anything, is not
+  counted.**
 
 ## Writing
 
-- **The agent writes freely, up to its quota.** Nothing waits for
-  anyone.
+- **The agent writes freely, up to its quota and the X App's
+  balance.** Nothing waits for anyone.
 - **A thing is done to a post once**: one like, one reply, and one
   quote or repost, of which either excludes the other. A user is
   followed once, until it is unfollowed. A repeat is refused before
@@ -862,8 +1022,24 @@ passes.
   more, the first round pools the posts as they came, and each later
   one sorts them by their score so far and pools neighbours; a post's
   score is the mean of its rounds.
-- **`author`**, **`metrics`** and **`images`** have the agent told
-  who wrote a post, its counts, and shown its pictures.
+- **`post_id`**, **`author`**, **`metrics`** and **`images`**, each
+  `true` or `false` and `false` where absent, are what the agent is
+  shown of a post beside its text.
+
+  | Member | The agent is shown | At X, a post |
+  |---|---|---|
+  | `post_id` | the post's id, and its address at X | nothing |
+  | `author` | who wrote it: the handle, and the name | 0.010 |
+  | `metrics` | its likes, reposts, replies, quotes and views | nothing |
+  | `images` | its pictures, and a still of each video | up to 0.020 |
+
+- **`post_id` is for an agent that can read a post from its id or its
+  address.** The agent's answer names a post by its id either way.
+- **`author` and `images` are paid for in the gather**, for every
+  post, where any stage of the psyop has them: the gather then reads
+  the authors of the posts it kept, each once, and asks X for each
+  post's pictures and videos. A psyop none of whose stages has them
+  reads neither. A video is shown as its still, and not as a video.
 - **`output_threshold`** keeps posts at or above a score, and
   **`output_top`** then keeps the best few:
   `{"type": "fixed", "value": 5}`, or `{"type": "fraction", "value":
@@ -874,15 +1050,23 @@ passes.
 `set_psyop`, `get_psyop` and `list_psyops` state `max_cost`: the most
 one run of the psyop can cost at X, in US dollars.
 
-- **It is the gathering's**, and nothing else of a run is X's: each
-  source's `max_posts`, at 0.015 a post with its author.
+- **It is the gathering's**, and nothing else of a run is X's. For
+  each source:
+
+  | What | For each of | At |
+  |---|---|---|
+  | its posts | `max_posts`, and X's smallest page past it | 0.005 |
+  | their pictures and videos, where a stage has `images` | the same posts | 0.020 |
+  | their authors, where a stage has `author` | `max_posts` | 0.010 |
+
 - **A search may read 9 posts past its `max_posts`, and mentions 4**,
   since X gives a page of no fewer than 10 and 5.
-- **A run costs less** by whatever X charged for already that day,
-  whatever the cache answers, and whatever a `for_you` source's
-  filter rules out before it is read.
+- **A run costs less** by whatever the cache answers, whatever X has
+  fewer of, whatever a `for_you` source's filter rules out before it
+  is read, and by every author who wrote more than one of the posts.
 - **A gather is refused unless that much is left of the quota**, and
-  held by no other call: see [running](#running).
+  held by no other call, **and the X App's balance covers it**: see
+  [running](#running).
 - **What an agent that ranks costs to run is not counted.**
 
 ### Running
@@ -931,9 +1115,15 @@ A run is the agent's to step through, with three tools.
   that run at once cannot together spend past the quota, and one that
   begins is paid for to its end. What it did not spend is free again
   when it ends, and when it is cancelled.
+- **A gather takes its `max_cost` from the X App's balance too**,
+  before anything is read, and is refused where the balance does not
+  cover it: see [the balance](#the-balance). The balance gets back
+  what the gather did not spend, when it ends and when it is
+  cancelled.
 - **A gather spends from what it holds, and from nothing else.**
   Should X give more than was asked of it, gathering ends there, the
   run goes on with what it has, and `gathering_stopped` says why.
+  Where that leaves the authors unread, the posts go on without them.
 - **Where X says to wait, gathering waits.**
 - **One step of a psyop at a time.**
 - **`get_psyop` states `progress`** where a run is begun: the next
@@ -1053,7 +1243,7 @@ frontend.
 
 | Where | What |
 |---|---|
-| The image's database | the X App, the cache, and which posts and users X charged the App for today |
+| The image's database | the X App, the cache, the X App's balance at X and when X stated it, and the browser profile signed in at X's console |
 | The instance's database | the account and its tokens, what was spent in the last 24 hours, what was done to which post and user, the write queue and its timer, the psyops and how each last ran, what a failed stage was given, what each psyop delivered, the queue, and the posts a person scrolled past that no psyop has taken |
 
 What was done to which post, and what each psyop delivered, are kept
@@ -1096,19 +1286,35 @@ Of the frontend, not observed:
   person's to do at X: the steps the panel gives are those the old
   plugin's code took a person through, and X's console may have
   changed since;
+- buying credits in X's console, and where in it they are bought;
+- that the console's sign-in, put back in another agent's container,
+  is still a sign-in to X;
 - that the lock every tool of the image contends for holds through
   the daemon's Postgres proxy.
 
-Taken from X's documents or from the old plugin's code, and not
-observed:
+Of the balance, taken from X's documents as they stood on 2026-12-13,
+and not observed:
+
+- that `GET /2/usage/credits`, asked with an agent's account's token,
+  states the balance of the account that pays for the X App. X's
+  document takes a user's token there and names no scope. **Where it
+  does not, every call that spends is refused**, with X's reason: it
+  is the first thing to try against X;
+- what X charges for that call, if anything, and how often it may be
+  made: the document says neither;
+- how soon after a call X's balance shows it.
+
+Of what X charges, taken from X's documents or from the old plugin's
+code, and not observed:
 
 - which scopes X needs for each call, the fewest and the most each
   list gives, and the words of X's refusals;
 - what X charges for a like, a repost, a follow and an unfollow: its
   price list names none, and this takes the first three to be its
   "User Interaction: Create" and the last its "Interaction: Delete";
-- whether X charges for the author that comes beside a post, which
-  this counts;
+- that X charges for the author it gives beside a post, which is why
+  no read asks for one, and for a picture or a video beside a post,
+  which this counts at 0.005. X's own documents say neither. Others
+  report that X has charged for both since 2026-11-22;
 - what makes a post one "with a URL";
-- that X charges for one post or user once in a UTC day, as its page
-  says.
+- how X refuses a call for want of credits.
