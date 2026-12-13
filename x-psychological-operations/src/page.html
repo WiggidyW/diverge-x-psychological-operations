@@ -75,7 +75,7 @@ function connect() {
 // Whether the tool has a browser to show: it has none while it waits
 // for another agent's tool to register the X App.
 function shows(status) {
-  return status.mode === "x_app" || status.mode === "account" || status.mode === "idle" || status.mode === "scroll" || status.mode === "deliver";
+  return status.mode === "x_app" || status.mode === "account" || status.mode === "idle" || status.mode === "scroll" || status.mode === "deliver" || status.mode === "credits";
 }
 
 function say(status) {
@@ -283,6 +283,33 @@ function deliver(of, agent) {
   body.append(actions, said);
 }
 
+// An amount of US dollars, as it is said.
+function dollars(amount) {
+  return "$" + Number(amount).toFixed(3).replace(/0$/, "");
+}
+
+// The panel while people are asked to add credits to the X App. The
+// browser is X's console, as when the app was registered; nothing of
+// the app is asked for or taken here.
+function credits(of, agent) {
+  title.textContent = "Add X API credits";
+  body.append(make("p", `${agent || "An agent"} would spend more at X than the X App has left. Every agent's X tool on this daemon spends from the app's one balance.`));
+  body.append(make("div", `Add ${dollars(of.add)}. The balance is ${dollars(of.balance)}, and ${dollars(of.minimum)} is wanted.`, "good"));
+  const steps = make("ol");
+  steps.append(step("The browser here is X's developer console. Where it asks, **sign in** as the account that registered the app."));
+  steps.append(step("Find the app's **billing**, or its **credits**, and buy the amount above, or more."));
+  steps.append(step("Click **Check** here, and the tool asks X what the balance is. When it is enough, this panel goes by itself."));
+  body.append(steps);
+  const said = make("div", "", "said");
+  const check = make("button", "Check", "main"); check.type = "button";
+  check.addEventListener("click", async () => {
+    await act("credited", {}, said, check);
+    if (!said.textContent) said.textContent = "X was asked for the balance. It shows above when X answers.";
+  });
+  const actions = make("div", undefined, "actions"); actions.append(check);
+  body.append(actions, said);
+}
+
 function waiting() {
   title.textContent = "The X App is being registered";
   body.append(make("p", "Another agent's tool on this daemon is asking for the X App, which all of them share. Open that one's frontend to register it."));
@@ -297,7 +324,7 @@ function draw(status) {
     counted.textContent = `${scrolled.saved} of ${scrolled.wanted} saved`;
     return;
   }
-  const of = status.mode === "x_app" ? status.x_app : status.mode === "account" ? status.account : status.mode === "deliver" ? status.deliver : null;
+  const of = status.mode === "x_app" ? status.x_app : status.mode === "account" ? status.account : status.mode === "deliver" ? status.deliver : status.mode === "credits" ? status.credits : null;
   const now = scrolled ? JSON.stringify(["scroll", scrolled.psyop, status.agent]) : JSON.stringify([status.mode, of, status.agent]);
   if (now === drawn) return;
   drawn = now;
@@ -307,6 +334,7 @@ function draw(status) {
   else if (status.mode === "account" && of) account(of, status.agent);
   else if (scrolled) { scroll(scrolled, status.agent); counted.textContent = `${scrolled.saved} of ${scrolled.wanted} saved`; }
   else if (status.mode === "deliver" && of) deliver(of, status.agent);
+  else if (status.mode === "credits" && of) credits(of, status.agent);
   else if (status.mode === "waiting") waiting();
   panel.hidden = body.childElementCount === 0;
   place();

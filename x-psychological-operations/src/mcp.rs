@@ -282,6 +282,19 @@ pub struct Stage {
     pub stage: u64,
 }
 
+/// What `request_credits` takes.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Credits {
+    /// The balance the X App is to have, in US dollars: what the call
+    /// that was refused said it could cost, at least. From 0.001.
+    pub minimum_usd: f64,
+    /// How long, in seconds, to wait for a person to add credits: 1
+    /// to 3600. Absent, 300.
+    #[serde(default)]
+    pub timeout_seconds: Option<u64>,
+}
+
 /// What `get_psyop`, `remove_psyop` and `run_psyop_cancel` take.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -372,6 +385,14 @@ pub fn all() -> Vec<Tool> {
         ),
         tool::<Named>("run_psyop_cancel", "Scrap a psyop's run, by the psyop's `name`: what it gathered, what a person saved for it from For You, and a step of it in progress, which is stopped. Nothing is queued. Answers `cancelled`, whether there was anything to scrap, and `was`, what it was. A new run then begins with `run_psyop_gather`. What gathering cost is not given back."),
         tool::<Listing>("list_structured_decision_agents", &format!("The agents a psyop's stage may ask, as `structured_decision_agents`: each with its `template` and its `index`, which together name it in a stage's `agent`; its `relay`, where it is on another daemon, which goes with them there; its `name`, where it has one, which is for reading and names it nowhere; and its `tags`. They are the agents of this daemon the tool's template lets it ask, and then those each other daemon of the template's lists to it. `unreached` lists the daemons that could not be asked for theirs, each with why. Whether one of them answers structured decisions, which ranking needs, is not known until it is asked. `after` and `before` are a `template:index`, or `template:index@relay` for one on another daemon. {LISTS} It costs nothing.")),
+        tool::<Credits>(
+            "request_credits",
+            "Have a person bring the X App's credit balance at X to `minimum_usd`, and wait for them. The balance is one, for every agent of this tool, and only a person buys it; a call the balance does not cover says so, and how much it wants. \
+             Where the balance is that much already, it answers at once: `met`, `already`, the `balance` and the `minimum` in US dollars, and `fetched`, when X stated the balance. X is asked for it where what is kept is over 60 seconds old. \
+             Otherwise people are asked, by a request that says how much to add and links to this tool's frontend, which then shows X's developer console for them to buy credits in. The call waits, asks X for the balance every 60 seconds, and at once when someone replies or says they are done, and answers `met` when it is enough. \
+             A reply that says something ends the wait whatever the balance is, since it is for this agent to read: the answer is then content, first a text block of JSON with `met`, `replied`, the `balance`, the `minimum` and `fetched`, and then the reply as it was written. An empty reply only has the balance looked at, and the request made again where it is still short. \
+             After `timeout_seconds`, 300 where absent and 3600 at most, it is an error that says what the balance is; calling again asks again. One tool of this daemon shows the console at a time: another's call waits its turn, asking nobody, and still answers when the balance is enough. Refused where the balance is short and this tool is not idle. What X charges for stating the balance, if anything, is not counted.",
+        ),
         tool::<Nothing>(
             "get_status",
             "This tool's status. It takes nothing. Answers `set_up`, whether X can be called, and where it cannot, `missing`: the X App, the account, or both. Then the `account`'s handle, the `quota`, what was `spent` in the last 24 hours, what is `left`, and what of that is `held` by calls that run now and left to no other, in US dollars, `frees`, when the oldest of that spending leaves the 24 hours, `balance`, what the X App has left at X, in US dollars, which every agent of this tool spends from and which may be below nothing, with `balance_fetched`, when X stated it, both absent until X has been asked, `queued`, how many posts are in the queue, `write_queue`, how many replies and quotes wait for a person to post them, and `for_you`, how many posts a person has saved from X's For You feed for the psyop whose gather waits for them. \
@@ -477,6 +498,14 @@ async fn answer(state: &Shared, name: &str, arguments: JsonObject) -> Result<Ans
             run::stage(state, &name, stage, now).await.map(Answered::Value)
         }
         "run_psyop_cancel" => run::cancel(state, &parameters::<Named>(arguments)?.name, now).await.map(Answered::Value),
+        "request_credits" => {
+            let Credits { minimum_usd, timeout_seconds } = parameters(arguments)?;
+            match crate::credits::request(state, crate::credits::minimum(minimum_usd)?, crate::credits::wait(timeout_seconds)?).await {
+                Ok(crate::credits::Answered::Value(value)) => Ok(Answered::Value(value)),
+                Ok(crate::credits::Answered::Content(content)) => Ok(Answered::Content(content)),
+                Err(failure) => Err(failure.to_string()),
+            }
+        }
         "get_status" => {
             let Nothing {} = parameters(arguments)?;
             value(read::get_status(state, now).await)
@@ -539,7 +568,7 @@ mod tests {
     fn every_tool_is_named_once_and_no_description_breaks_a_line() {
         let all = all();
         let mut names: Vec<&str> = all.iter().map(|tool| tool.name.as_ref()).collect();
-        assert_eq!(names.len(), 33);
+        assert_eq!(names.len(), 34);
         names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), all.len());

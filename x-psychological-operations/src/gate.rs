@@ -37,6 +37,7 @@
 use std::io::Write as _;
 use std::time::Duration;
 
+use rmcp::model::ContentBlock;
 use serde::Serialize;
 use sqlx::{Connection as _, PgConnection, Row as _};
 use tokio::sync::Notify;
@@ -72,6 +73,13 @@ pub enum Mode {
     /// the write queue: see [`deliver`](crate::deliver). The least of
     /// the modes: any other takes its place.
     Deliver,
+    /// It lacks nothing, and people are asked to add credits to the X
+    /// App, whose balance did not cover what the agent would spend:
+    /// see [`credits`](crate::credits). It is the call that asks that
+    /// puts the tool in this mode, and takes it out. The tool holds
+    /// the image's lock meanwhile, as in [`Mode::XApp`]: its frontend
+    /// shows X's console, signed in as whoever registered the App.
+    Credits,
 }
 
 /// How often the gate looks, and asks again: rule 5.
@@ -87,16 +95,20 @@ pub struct Pace {
     /// How long after the last post joined the write queue people are
     /// asked to post what waits there.
     pub settle: Duration,
+    /// How often X is asked for the App's balance while people are
+    /// asked to add credits.
+    pub poll: Duration,
 }
 
 impl Default for Pace {
     fn default() -> Pace {
-        Pace { every: Duration::from_secs(3), again: Duration::from_secs(3), later: Duration::from_secs(30), settle: Duration::from_secs(300) }
+        Pace { every: Duration::from_secs(3), again: Duration::from_secs(3), later: Duration::from_secs(30), settle: Duration::from_secs(300), poll: Duration::from_secs(60) }
     }
 }
 
-/// What every tool of the image locks, to be the one that asks for the
-/// X App: a number of the tool's own choosing.
+/// What every tool of the image locks, to be the one whose frontend
+/// shows X's console: the one that asks for the X App, and later the
+/// one that asks for credits. A number of the tool's own choosing.
 const LOCK: i64 = 0x5850_5359_4f50_5301;
 
 /// The image's lock, held: rule 2. It is a connection's own, so a tool
@@ -192,8 +204,9 @@ impl Asking {
 
     /// One pass: the request of `text` is made where none stands and
     /// one may be, and then waited on, until it ends, the time to
-    /// look again comes, or `told` is told.
-    pub async fn pass(&mut self, state: &State, text: &str, told: &Notify) {
+    /// look again comes, or `told` is told. Answers what someone
+    /// answered it with, where someone did.
+    pub async fn pass(&mut self, state: &State, text: &str, told: &Notify) -> Option<Vec<ContentBlock>> {
         if self.standing.is_none() && Instant::now() >= self.from {
             self.standing = state.asks.ask(&state.client, text).await;
             if self.standing.is_none() {
@@ -201,14 +214,16 @@ impl Asking {
             }
         }
         match waited(state, &mut self.standing, told).await {
-            None => {}
-            Some(Ended::Answered) => {
+            None => None,
+            Some(Ended::Answered(reply)) => {
                 self.standing = None;
                 self.from = Instant::now() + state.pace.again;
+                Some(reply)
             }
             Some(Ended::Over) => {
                 self.standing = None;
                 self.from = Instant::now() + state.pace.later;
+                None
             }
         }
     }
@@ -284,10 +299,10 @@ async fn pass(state: &State) -> Result<(), String> {
         state.mode.send_replace(Mode::Account);
         stood(state, Need::Account, None).await?;
     }
-    // Rule 4. A tool that is scrolled for, or delivered for, lacks
-    // nothing either, and is left as it is.
+    // Rule 4. A tool that is scrolled for, delivered for, or asked
+    // credits for, lacks nothing either, and is left as it is.
     state.mode.send_if_modified(|mode| {
-        let changes = !matches!(*mode, Mode::Scroll | Mode::Deliver | Mode::Idle);
+        let changes = !matches!(*mode, Mode::Scroll | Mode::Deliver | Mode::Credits | Mode::Idle);
         if changes {
             *mode = Mode::Idle;
         }
@@ -361,7 +376,7 @@ mod tests {
             until(|| mode(&state) == Mode::XApp && asks.texts().len() == 1, "the App is asked for").await;
             assert!(asks.texts()[0].contains("has no X App") && asks.texts()[0].contains("diverge://dependency-tools/77aa/9f2c/0/frontend"));
             // Rule 5: answered, it is made again, since the need stands.
-            asks.end(0, Ended::Answered);
+            asks.end(0, Ended::Answered(Vec::new()));
             until(|| asks.texts().len() == 2, "it is asked for again").await;
             // One that is over is made again too, later.
             asks.end(1, Ended::Over);

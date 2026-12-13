@@ -24,6 +24,7 @@ mod asks;
 mod balance;
 mod cache;
 mod credentials;
+mod credits;
 mod daemon;
 mod decisions;
 mod deliver;

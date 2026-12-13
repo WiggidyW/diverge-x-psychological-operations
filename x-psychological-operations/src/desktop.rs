@@ -21,10 +21,10 @@
 //!    no frame, by the image's settings, and gives a frame to a window
 //!    X opens beside it, so a person can move and close it.
 //! 4. **The browser is what the tool's mode says**: see [`shown`]. In
-//!    the mode [`Mode::XApp`] it is X's developer console, in a
-//!    profile of its own, since the account that registers an X App
-//!    need not be the account an agent is. Otherwise it is x.com, in
-//!    the agent's profile.
+//!    the modes [`Mode::XApp`] and [`Mode::Credits`] it is X's
+//!    developer console, in a profile of its own, since the account
+//!    that registers an X App and pays for it need not be the account
+//!    an agent is. Otherwise it is x.com, in the agent's profile.
 //! 5. **A change of mode is followed at once**: to another address by
 //!    sending the browser there, and to another profile by starting
 //!    the browser again.
@@ -109,7 +109,8 @@ pub struct Shown {
 /// 1 and 4.
 pub fn shown(mode: Mode) -> Option<Shown> {
     match mode {
-        Mode::XApp => Some(Shown { profile: CONSOLE_PROFILE, address: CONSOLE.to_string() }),
+        // The console, to register the App at, or to add credits at.
+        Mode::XApp | Mode::Credits => Some(Shown { profile: CONSOLE_PROFILE, address: CONSOLE.to_string() }),
         Mode::Account => Some(Shown { profile: PROFILE, address: SIGN_IN.to_string() }),
         // Scrolled for, it is what it is when idle, so nothing reloads.
         // Delivered for, it is at the front post's page: see `showing`.
@@ -185,6 +186,9 @@ pub struct Status {
 pub struct Desktop {
     /// How many people have the frontend open.
     pub viewers: watch::Sender<usize>,
+    /// Whether the console's profile is in use: from its browser's
+    /// start until that browser has ended and the profile is kept.
+    pub console: watch::Sender<bool>,
     status: RwLock<Status>,
     /// The page the browser is at, in a test: what [`Desktop::page`]
     /// answers in the browser's place.
@@ -196,6 +200,7 @@ impl Default for Desktop {
     fn default() -> Desktop {
         Desktop {
             viewers: watch::Sender::new(0),
+            console: watch::Sender::new(false),
             status: RwLock::new(Status { display: false, browser: "stopped", detail: None }),
             #[cfg(test)]
             shows: std::sync::Mutex::new(None),
@@ -330,11 +335,18 @@ async fn ended(mut child: Child) {
 /// Stop the browser, and do with its profile what rule 8 says.
 async fn closed(state: &State, child: Child, was: &Shown) {
     ended(child).await;
+    over_with(state, was).await;
+}
+
+/// The browser that showed `was` has ended: its profile is kept, as
+/// rule 8 says.
+async fn over_with(state: &State, was: &Shown) {
     if was.profile == PROFILE {
         crate::profile::kept(state, Which::Account).await;
     } else {
         let registering = *state.mode.borrow() == Mode::XApp;
         crate::profile::console_ended(state, registering).await;
+        state.desktop.console.send_replace(false);
     }
 }
 
@@ -411,13 +423,22 @@ async fn session(state: &State) -> Result<(), String> {
                 }
                 tokio::time::sleep(wait).await;
                 // Rule 8: each profile is put back where it is kept.
-                crate::profile::restored(state, if wanted.profile == PROFILE { Which::Account } else { Which::Console }).await;
+                let console = wanted.profile != PROFILE;
+                if console {
+                    desktop.console.send_replace(true);
+                }
+                crate::profile::restored(state, if console { Which::Console } else { Which::Account }).await;
                 match program(BROWSER).args(started_with(&wanted)).spawn() {
                     Ok(child) => {
                         desktop.say(true, "running", None);
                         browser = Some((child, wanted));
                     }
-                    Err(error) => break Err(format!("the browser could not be started: {error}")),
+                    Err(error) => {
+                        if console {
+                            over_with(state, &wanted).await;
+                        }
+                        break Err(format!("the browser could not be started: {error}"));
+                    }
                 }
             }
         }
@@ -429,7 +450,10 @@ async fn session(state: &State) -> Result<(), String> {
                 Err(error) => break Err(format!("the window manager ended, and could not be started again: {error}")),
             },
             () = over(&mut browser) => {
-                browser = None;
+                // It has ended, by itself: its profile is kept as when it is stopped.
+                if let Some((_, was)) = browser.take() {
+                    over_with(state, &was).await;
+                }
                 desktop.say(true, "restarting", Some("the browser ended, and is being started again".to_string()));
                 wait = AGAIN;
             }
@@ -486,6 +510,8 @@ mod tests {
     fn the_browser_is_what_the_mode_says() {
         // Rule 4: the console has a profile of its own.
         assert_eq!(shown(Mode::XApp), Some(Shown { profile: "/root/x-app", address: "https://console.x.com/".to_string() }));
+        // And so has the adding of credits: the same profile, so the same sign-in.
+        assert_eq!(shown(Mode::Credits), shown(Mode::XApp));
         assert_eq!(shown(Mode::Account), Some(Shown { profile: "/root/account", address: "https://x.com/".to_string() }));
         assert_eq!(shown(Mode::Idle), Some(Shown { profile: "/root/account", address: "https://x.com/home".to_string() }));
         // Scrolled for, the browser is where it is when idle, so nothing reloads.

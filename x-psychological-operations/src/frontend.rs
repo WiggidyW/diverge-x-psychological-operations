@@ -5,8 +5,9 @@
 //! [`desktop`](crate::desktop) runs, with the browser on it, and
 //! carries the person's keys and pointer to it. What the browser is
 //! at, and what the panel says, is the tool's [`Mode`]: registering
-//! the X App, signing the agent's account in, or nothing, in which
-//! case the browser is X itself and there is no panel.
+//! the X App, signing the agent's account in, adding credits to the
+//! App, or nothing, in which case the browser is X itself and there
+//! is no panel.
 //!
 //! The rules:
 //!
@@ -20,7 +21,10 @@
 //!    token.
 //! 4. **What a mode offers is refused in another**: the X App is taken
 //!    only while this tool asks for it, and an approval only while it
-//!    asks for the account.
+//!    asks for the account. While credits are asked for, the browser
+//!    is at X's console as it is when the App is registered, and the
+//!    App is not taken: that mode offers a check of the balance, and
+//!    nothing else.
 //! 5. **Opening the page is what starts the desktop**: a person is
 //!    counted for as long as their page's connection to the display is
 //!    open.
@@ -75,6 +79,7 @@ pub fn routes() -> Router<Shared> {
         .route("/frontend/again", post(again))
         .route("/frontend/save", post(save))
         .route("/frontend/posted", post(posted))
+        .route("/frontend/credited", post(credited))
         .nest_service("/frontend/novnc", ServeDir::new(NOVNC))
 }
 
@@ -93,6 +98,7 @@ pub async fn status(State(state): State<Shared>) -> Json<Value> {
         }
         Mode::Scroll => status["scroll"] = json!(crate::scroll::shown(&state).await),
         Mode::Deliver => status["deliver"] = json!(crate::deliver::shown(&state).await),
+        Mode::Credits => status["credits"] = json!(crate::credits::shown(&state)),
         Mode::Starting | Mode::Waiting | Mode::Idle => {}
     }
     Json(status)
@@ -172,6 +178,15 @@ pub struct Posted {
 pub async fn posted(State(state): State<Shared>, Json(given): Json<Posted>) -> Acted {
     during(&state, Mode::Deliver)?;
     crate::deliver::posted(&state, given.id).await.map(Json).map_err(|why| refused(StatusCode::BAD_REQUEST, why))
+}
+
+/// `POST /frontend/credited`: a person says credits were added, and
+/// the call that waits for them asks X at once. Rule 2. It takes
+/// nothing, and changes nothing of the X App: rule 4.
+pub async fn credited(State(state): State<Shared>) -> Acted {
+    during(&state, Mode::Credits)?;
+    crate::credits::checked(&state);
+    Ok(Json(json!({})))
 }
 
 /// `GET /frontend/vnc`: the display's VNC connection, as a WebSocket.
@@ -281,7 +296,7 @@ mod tests {
             let Some((state, fake)) = faked("frontend_status").await else { return };
             seed(&state, true, None).await;
             // Rule 3: with an App there, nothing of it is stated in any mode.
-            for mode in [Mode::Starting, Mode::Waiting, Mode::XApp, Mode::Account, Mode::Idle, Mode::Scroll, Mode::Deliver] {
+            for mode in [Mode::Starting, Mode::Waiting, Mode::XApp, Mode::Account, Mode::Idle, Mode::Scroll, Mode::Deliver, Mode::Credits] {
                 state.mode.send_replace(mode);
                 let Json(status) = status(State(state.clone())).await;
                 let text = status.to_string();
@@ -291,6 +306,12 @@ mod tests {
             state.mode.send_replace(Mode::XApp);
             let Json(status) = status(State(state.clone())).await;
             assert_eq!(status["x_app"], json!({ "description": DESCRIPTION, "website": WEBSITE, "callback": "http://127.0.0.1:14978/x-psychological-operations/callback" }));
+            // While credits are asked for, it says how much, and nothing the X App is registered with.
+            state.mode.send_replace(Mode::Credits);
+            *state.credits.lock().expect("what is wanted") = Some(crate::credits::Wanted { balance: -30, minimum: 2500 });
+            let Json(status) = super::status(State(state.clone())).await;
+            assert_eq!((status["credits"].clone(), status.get("x_app")), (json!({ "balance": -0.03, "minimum": 2.5, "add": 2.53 }), None));
+            *state.credits.lock().expect("what is wanted") = None;
             // An approved account is stated by its handle, and its tokens are not.
             state.mode.send_replace(Mode::Account);
             let address = oauth::begun(&state).await.expect("an address");
@@ -314,10 +335,21 @@ mod tests {
             let Some((state, fake)) = faked("frontend_modes").await else { return };
             let pasted = || Json(XApp { client_id: "abc".to_string(), client_secret: "s3cret".to_string() });
             // Rule 4.
-            for mode in [Mode::Starting, Mode::Waiting, Mode::Account, Mode::Idle] {
+            // The X App is not taken while credits are asked for, though the browser is at X's console then too.
+            for mode in [Mode::Starting, Mode::Waiting, Mode::Account, Mode::Idle, Mode::Scroll, Mode::Deliver, Mode::Credits] {
                 state.mode.send_replace(mode);
                 assert_eq!(said(x_app(State(state.clone()), pasted()).await).0, 409, "{mode:?}");
             }
+            // A check of the balance is taken only while credits are asked for, and is all that is.
+            for mode in [Mode::Starting, Mode::Waiting, Mode::XApp, Mode::Account, Mode::Idle, Mode::Scroll, Mode::Deliver] {
+                state.mode.send_replace(mode);
+                assert_eq!(said(credited(State(state.clone())).await).0, 409, "{mode:?}");
+            }
+            assert!(!state.check.load(std::sync::atomic::Ordering::SeqCst));
+            state.mode.send_replace(Mode::Credits);
+            assert_eq!(said(credited(State(state.clone())).await), (200, json!({})));
+            assert!(state.check.swap(false, std::sync::atomic::Ordering::SeqCst));
+            assert_eq!((said(approve(State(state.clone())).await).0, said(save(State(state.clone())).await).0, said(posted(State(state.clone()), Json(Posted { id: 1 })).await).0), (409, 409, 409));
             for mode in [Mode::Starting, Mode::Waiting, Mode::XApp, Mode::Idle, Mode::Scroll, Mode::Deliver] {
                 state.mode.send_replace(mode);
                 assert_eq!((said(approve(State(state.clone())).await).0, said(done(State(state.clone())).await).0, said(again(State(state.clone())).await).0), (409, 409, 409), "{mode:?}");

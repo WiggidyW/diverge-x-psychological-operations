@@ -214,7 +214,6 @@ pub async fn take(state: &State, ready: &Ready, most: Mills, call: &str, now: Da
 /// The App's balance at `now`: as it is kept where that is young
 /// enough, and otherwise as X states it now, which is then kept. With
 /// `anew`, X is asked however young it is. Rule 3.
-#[cfg_attr(not(test), expect(dead_code, reason = "what `request_credits` reads the balance with"))]
 pub async fn read(state: &State, ready: &Ready, anew: bool, now: DateTime<Utc>) -> Result<Balance, Failure> {
     let image = state.store.image(&state.client).await?;
     let app = ready.app.client_id.as_str();

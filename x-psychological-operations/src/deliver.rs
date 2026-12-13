@@ -416,7 +416,7 @@ mod tests {
             put(&state, Kind::Reply, "12", "yes", "why", Utc::now()).await.expect("kept");
             assert_eq!((since(instance).await.expect("read"), mode(&state)), (before, Mode::Deliver));
             // Rule 8: answered while posts wait, the request is made again, of what waits then.
-            asks.end(0, Ended::Answered);
+            asks.end(0, Ended::Answered(Vec::new()));
             until(|| asks.texts().len() == 2, "the request is made again").await;
             assert_eq!(asks.texts()[1], text(Some("alice"), 3, Some(LINK)));
             // Rule 11: only the front one is taken, and the browser goes to the next.

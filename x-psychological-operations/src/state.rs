@@ -110,6 +110,17 @@ pub struct State {
     /// Held by whichever of this tool's calls waits to ask X for the
     /// App's balance, so that one does at a time.
     pub balancing: tokio::sync::Mutex<()>,
+    /// Held by the call that asks people for credits, so that one does
+    /// at a time.
+    pub crediting: tokio::sync::Mutex<()>,
+    /// What people are asked to bring the App's balance to, while this
+    /// tool asks them.
+    pub credits: Mutex<Option<crate::credits::Wanted>>,
+    /// Told when a person says credits were added, so that the call
+    /// that waits looks at once.
+    pub credited: Notify,
+    /// Whether a person said so since the call that waits last looked.
+    pub check: std::sync::atomic::AtomicBool,
 }
 
 impl State {
@@ -157,7 +168,7 @@ fn own() -> Own {
 #[cfg(test)]
 fn quick() -> Pace {
     use std::time::Duration;
-    Pace { every: Duration::from_millis(20), again: Duration::from_millis(30), later: Duration::from_millis(120), settle: Duration::from_millis(400) }
+    Pace { every: Duration::from_millis(20), again: Duration::from_millis(30), later: Duration::from_millis(120), settle: Duration::from_millis(400), poll: Duration::from_millis(100) }
 }
 
 /// A tool for a test: X is a fake, which is answered beside it, and

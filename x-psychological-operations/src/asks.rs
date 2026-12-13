@@ -11,7 +11,8 @@
 //!    the tool may ask. Who that reaches is the template's `requests`.
 //! 2. **It stands until someone answers it, it is withdrawn, or it is
 //!    over**: the daemon would not take it, it reached nobody, or it
-//!    was lost. What an answer says is not read.
+//!    was lost. What an answer says is given to whoever asked, who
+//!    may read it or not.
 //! 3. **The link to the tool's frontend is Diverge's own**: it names
 //!    the tool by its dependency template and the agent it is of, and
 //!    names no daemon, so it is read against the daemon the request
@@ -28,10 +29,10 @@ use crate::daemon::Daemon;
 use crate::state::Own;
 
 /// How a request that stood came to stand no longer: rule 2.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Ended {
-    /// Someone answered it.
-    Answered,
+    /// Someone answered it, with this.
+    Answered(Vec<ContentBlock>),
     /// It is over, with no answer.
     Over,
 }
@@ -89,7 +90,7 @@ pub async fn heard(standing: &mut Standing) -> Ended {
         Standing::Daemon(stream, _) => loop {
             match stream.next().await {
                 Some(Ok(create::server::response::Frame::Created(_) | create::server::response::Frame::Delivered(_))) => {}
-                Some(Ok(create::server::response::Frame::Responded(_))) => return Ended::Answered,
+                Some(Ok(create::server::response::Frame::Responded(responded))) => return Ended::Answered(responded.response),
                 _ => return Ended::Over,
             }
         },

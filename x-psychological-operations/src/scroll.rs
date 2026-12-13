@@ -287,7 +287,7 @@ mod tests {
             // Saved again, nothing is new.
             assert_eq!(saved(&state, at(2)).await.expect("saved")["new"], json!(0));
             // Rule 3: answered while posts are wanted, the request is made again.
-            asks.end(0, Ended::Answered);
+            asks.end(0, Ended::Answered(Vec::new()));
             until(|| asks.texts().len() == 2, "the request is made again").await;
             assert_eq!(mode(&state), Mode::Scroll);
             // One this psyop delivered before is not kept either.
