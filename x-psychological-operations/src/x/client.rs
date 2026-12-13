@@ -108,6 +108,14 @@ impl Default for X {
 }
 
 impl X {
+    /// X's API for a program run by hand: at the address
+    /// `X_TOOL_X_API` names, where it names one, and otherwise X's
+    /// own. It is for trying the image against something that plays
+    /// X's part. See [`BY_HAND`](crate::BY_HAND).
+    pub fn by_hand() -> X {
+        std::env::var("X_TOOL_X_API").map_or_else(|_| X::default(), X::at)
+    }
+
     /// X's API at `base`.
     pub fn at(base: String) -> X {
         // Rule 6.

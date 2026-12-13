@@ -34,6 +34,9 @@ was read from X's pricing page on 2026-12-11.
   and the tool counts what each call costs.
 - **Every read is cached**, for every agent of the tool at once, and a
   read answered from the cache costs nothing.
+- **Every agent's tool spends from the X App's one balance at X.** The
+  tool keeps what X states of it, refuses a call it does not cover,
+  and has an agent ask a person for more.
 - **A pipeline runs when the agent runs it, a step at a time**: a
   gather, then each stage in turn, the last of which delivers. The
   tool has no timer and no schedule, and is `lazy`. Running a thing

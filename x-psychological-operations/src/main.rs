@@ -65,9 +65,10 @@ const NAME: &str = "x-psychological-operations";
 
 /// Set to `1`, the program is run by hand, under a bare container
 /// engine with no Diverge beside it: it listens beyond the loopback,
-/// and takes its two databases from `X_TOOL_INSTANCE_DATABASE` and
-/// `X_TOOL_IMAGE_DATABASE`. It is for trying the image, and nothing
-/// else.
+/// takes its two databases from `X_TOOL_INSTANCE_DATABASE` and
+/// `X_TOOL_IMAGE_DATABASE`, and calls X's API at `X_TOOL_X_API` where
+/// that is set. It is for trying the image, and nothing else: none of
+/// the three is read otherwise.
 pub const BY_HAND: &str = "X_TOOL_BY_HAND";
 
 /// The program: the server, or on `--schema`, the schema.
@@ -99,7 +100,8 @@ fn schema() {
 /// proxy is the only thing that dials it, and it is beside it.
 async fn serve() {
     let by_hand = std::env::var(BY_HAND).is_ok_and(|value| value == "1");
-    let state = Arc::new(State { store: if by_hand { store::Store::by_hand() } else { store::Store::default() }, ..State::default() });
+    let (store, x) = if by_hand { (store::Store::by_hand(), x::client::X::by_hand()) } else { (store::Store::default(), x::client::X::default()) };
+    let state = Arc::new(State { store, x, ..State::default() });
     // The desktop waits for a person to look, and X's return for a
     // sign-in to come back.
     tokio::spawn(desktop::run(state.clone()));
