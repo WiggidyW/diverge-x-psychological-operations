@@ -6,6 +6,13 @@ states them.
 They are in two tables: the tools that [use X itself](#using-x), and
 [everything else](#everything-else), which is the tool's own.
 
+An agent has the tools its template gives it. `x_api` gives the 22
+that use X's API: the first table, and the write queue's two.
+`psyops` gives the 10 psyops' tools: those of a psyop, the one that
+lists the agents a stage may ask, and the delivery queue's two.
+`get_status` and `request_credits` are every agent's. A tool an agent
+does not have is not listed, and cannot be called.
+
 An argument is required unless it is marked optional. An amount of
 money is a number of US dollars: `0.005` is half a cent.
 

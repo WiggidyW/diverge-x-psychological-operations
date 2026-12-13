@@ -32,6 +32,10 @@ pub struct Own {
     pub structured_decision_daemons: Reach<daemons::Listed>,
     /// The most the agent may spend at X in any 24 hours.
     pub quota: Mills,
+    /// Whether the agent has the tools that use X's API itself.
+    pub x_api: bool,
+    /// Whether the agent has the psyops' tools.
+    pub psyops: bool,
 }
 
 impl Own {
@@ -160,8 +164,8 @@ pub fn block_on(test: impl Future<Output = ()>) {
 /// What a test's tool is told it is: the agent `alice`'s, with a
 /// quota of one dollar.
 #[cfg(test)]
-fn own() -> Own {
-    Own { agent: serde_json::from_value(serde_json::json!({ "template": "9f2c", "index": 0, "name": "alice" })).expect("an agent"), template: "77aa".to_string(), structured_decision_agents: serde_json::from_value(serde_json::json!({ "any_tags": ["structured-decisions"] })).expect("a reach"), structured_decision_daemons: serde_json::from_value(serde_json::json!({ "ids": [] })).expect("a reach"), quota: 1000 }
+pub fn own() -> Own {
+    Own { agent: serde_json::from_value(serde_json::json!({ "template": "9f2c", "index": 0, "name": "alice" })).expect("an agent"), template: "77aa".to_string(), structured_decision_agents: serde_json::from_value(serde_json::json!({ "any_tags": ["structured-decisions"] })).expect("a reach"), structured_decision_daemons: serde_json::from_value(serde_json::json!({ "ids": [] })).expect("a reach"), quota: 1000, x_api: true, psyops: true }
 }
 
 /// A test's pace: what takes seconds takes hundredths of one.

@@ -96,6 +96,8 @@ on the operator's machine.
 
 ```json
 {
+  "x_api": true,
+  "psyops": true,
   "structured_decision_agents": { "any_tags": ["structured-decisions"] },
   "structured_decision_daemons": { "ids": ["3xK9qT0aB2c"] },
   "quota_usd": 2.5,
@@ -103,6 +105,14 @@ on the operator's machine.
 }
 ```
 
+- **`x_api`** and **`psyops`** say which of the tool's tools the agent
+  has: those that use X's API itself, and the psyops'. Each is `true`
+  or `false`, and required. A tool the agent does not have is not
+  listed, and a call of it is refused as a call of a tool that is not
+  there. Two tools are of neither, and every agent has them: the
+  status, and the one that asks for credits. With both `false` those
+  two are all there is, which is allowed. With `psyops` `false` the
+  tool asks the daemon for nothing over agents or daemons.
 - **`structured_decision_agents`** says which agents of this daemon
   the tool may send a structured decision to: a reach over agents, by
   tags or by a list. A pipeline's stage names one of them. It is

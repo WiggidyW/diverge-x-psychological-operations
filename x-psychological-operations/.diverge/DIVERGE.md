@@ -6,9 +6,17 @@
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Arguments",
-    "description": "The arguments an X-Psychological-Operations tool is made with:\nwhich agents may rank for it, how much it may spend at X, and whom\nit may ask for what only a person can do. All four are required.",
+    "description": "The arguments an X-Psychological-Operations tool is made with:\nwhich of its tools the agent has, which agents may rank for it, how\nmuch it may spend at X, and whom it may ask for what only a person\ncan do. All six are required.",
     "type": "object",
     "properties": {
+      "x_api": {
+        "description": "Whether the agent has the tools that use X's API itself: the\nreads, as `get_post` and `search_posts`, the writes, as\n`create_post` and `like_post`, and the write queue's. With\n`false` none of them is listed, and none can be called.",
+        "type": "boolean"
+      },
+      "psyops": {
+        "description": "Whether the agent has the psyops' tools: those that set a\npsyop and run it, the one that lists the agents a stage may\nask, and the delivery queue's. With `false` none of them is\nlisted, none can be called, and the tool asks the daemon for\nnothing over the agents and daemons below. Whatever these two\nsay, the agent has `get_status` and `request_credits`.",
+        "type": "boolean"
+      },
       "structured_decision_agents": {
         "description": "The agents of this daemon a psyop's stage may ask to rank its\nposts. One of: the word `\"any\"`, every agent; a list,\n`{\"agents\": [{\"template\": \"…\", \"index\": 0}]}`, exactly those;\nor tags, `{\"any_tags\": [\"structured-decisions\"]}`, those that\ncarry them. A list of none, `{\"agents\": []}`, is no agent. The\ntool may list those agents and send them a structured decision,\nand no others of this daemon. The agent the tool is of is never\nasked, whatever this reaches: it is the one waiting.",
         "$ref": "#/$defs/Reach_AgentsListed"
@@ -34,6 +42,8 @@
     },
     "additionalProperties": false,
     "required": [
+      "x_api",
+      "psyops",
       "structured_decision_agents",
       "structured_decision_daemons",
       "quota_usd",
@@ -41,6 +51,8 @@
     ],
     "examples": [
       {
+        "x_api": true,
+        "psyops": true,
         "structured_decision_agents": {
           "any_tags": [
             "structured-decisions"
@@ -491,6 +503,8 @@ It is a dependency tool. An agent's image declares it:
   "extra_memory": 0,
   "extra_disk": 0,
   "arguments": {
+    "x_api": true,
+    "psyops": true,
     "structured_decision_agents": { "any_tags": ["structured-decisions"] },
     "structured_decision_daemons": { "ids": ["3xK9qT0aB2c"] },
     "quota_usd": 2.5,
@@ -499,6 +513,21 @@ It is a dependency tool. An agent's image declares it:
 }
 ```
 
+All six are required.
+
+- **`x_api`** and **`psyops`**, each `true` or `false`, are which of
+  the tool's [tools](#tools) the agent has. A tool it does not have
+  is not listed, and cannot be called.
+
+  | Argument | With `true`, the agent has |
+  |---|---|
+  | `x_api` | the 22 tools that use X's API itself: the reads, the writes, and the write queue's |
+  | `psyops` | the 10 psyops' tools: those that set a psyop and run it, the one that lists the agents a stage may ask, and the delivery queue's |
+
+  Whatever they say, it has `get_status` and `request_credits`. A
+  psyop's gather reads X whether or not the agent has the tools that
+  do. With both `false` it has those two alone, and the tool is its
+  frontend: X, signed in as the agent's account, for a person.
 - **`structured_decision_agents`** is which agents of this daemon a
   psyop's stage may ask to rank: a reach over the daemon's agents, as
   a grant's `within` states one. `"any"`, `{"agents": [{"template":
@@ -675,6 +704,8 @@ more table, for as long as a gather takes.
 
 ### Using X
 
+An agent has these where its template's `x_api` is `true`.
+
 | tool | what it does | X charges |
 |---|---|---|
 | `get_me` | the account this agent is | 0.010 |
@@ -703,22 +734,26 @@ and videos are asked for too, at 0.005 each.
 
 ### Everything else
 
+An agent has those marked `psyops` where its template's `psyops` is
+`true`, those marked `x_api` where its `x_api` is, and the other two
+always.
+
 | tool | what it does |
 |---|---|
 | `get_status` | whether X is set up, what was spent, what is left, what calls that run now hold of it, the X App's balance, how many posts are queued, how many posts are saved from For You |
 | `request_credits` | has a person bring the X App's balance to an amount, and waits for them |
-| `list_delivery_queue` | the posts in the queue |
-| `mark_delivery_handled` | removes posts from the queue |
-| `list_write_queue` | the replies and quotes X would not take, which wait for a person to post |
-| `remove_from_write_queue` | withdraws one of them |
-| `set_psyop` | makes a psyop, or replaces one |
-| `get_psyop` | a psyop, and how it last ran |
-| `list_psyops` | the psyops |
-| `remove_psyop` | removes a psyop |
-| `run_psyop_gather` | begins a run of a psyop: gathers its posts, and keeps them for its stages |
-| `run_psyop_stage` | runs the next stage of a psyop's run; the last delivers to the queue |
-| `run_psyop_cancel` | scraps a psyop's run |
-| `list_structured_decision_agents` | the agents a stage may ask |
+| `list_delivery_queue` | `psyops`: the posts in the queue |
+| `mark_delivery_handled` | `psyops`: removes posts from the queue |
+| `list_write_queue` | `x_api`: the replies and quotes X would not take, which wait for a person to post |
+| `remove_from_write_queue` | `x_api`: withdraws one of them |
+| `set_psyop` | `psyops`: makes a psyop, or replaces one |
+| `get_psyop` | `psyops`: a psyop, and how it last ran |
+| `list_psyops` | `psyops`: the psyops |
+| `remove_psyop` | `psyops`: removes a psyop |
+| `run_psyop_gather` | `psyops`: begins a run of a psyop: gathers its posts, and keeps them for its stages |
+| `run_psyop_stage` | `psyops`: runs the next stage of a psyop's run; the last delivers to the queue |
+| `run_psyop_cancel` | `psyops`: scraps a psyop's run |
+| `list_structured_decision_agents` | `psyops`: the agents a stage may ask |
 
 None of these calls X, save `run_psyop_gather`, whose gathering is
 paid for as any read is, and `request_credits`, which asks X what the
@@ -1257,7 +1292,8 @@ has the frontend open.
 
 Of the daemon, one grant over the agents `structured_decision_agents`
 reaches, one over the daemons `structured_decision_daemons` reaches,
-and one for each of `requests`:
+and one for each of `requests`. Where `psyops` is `false`, it asks
+for the last alone: no stage asks an agent.
 
 ```json
 { "agents": { "actions": ["message", "list"], "within": { "any_tags": ["structured-decisions"] } } }

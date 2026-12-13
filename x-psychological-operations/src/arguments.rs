@@ -13,12 +13,25 @@ use serde_json::{Value, json};
 // program holds it to: a limit stated there is checked here.
 
 /// The arguments an X-Psychological-Operations tool is made with:
-/// which agents may rank for it, how much it may spend at X, and whom
-/// it may ask for what only a person can do. All four are required.
+/// which of its tools the agent has, which agents may rank for it, how
+/// much it may spend at X, and whom it may ask for what only a person
+/// can do. All six are required.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(example = example())]
 pub struct Arguments {
+    /// Whether the agent has the tools that use X's API itself: the
+    /// reads, as `get_post` and `search_posts`, the writes, as
+    /// `create_post` and `like_post`, and the write queue's. With
+    /// `false` none of them is listed, and none can be called.
+    pub x_api: bool,
+    /// Whether the agent has the psyops' tools: those that set a
+    /// psyop and run it, the one that lists the agents a stage may
+    /// ask, and the delivery queue's. With `false` none of them is
+    /// listed, none can be called, and the tool asks the daemon for
+    /// nothing over the agents and daemons below. Whatever these two
+    /// say, the agent has `get_status` and `request_credits`.
+    pub psyops: bool,
     /// The agents of this daemon a psyop's stage may ask to rank its
     /// posts. One of: the word `"any"`, every agent; a list,
     /// `{"agents": [{"template": "…", "index": 0}]}`, exactly those;
@@ -55,6 +68,8 @@ pub struct Arguments {
 /// A template's arguments, as an example of them.
 fn example() -> Value {
     json!({
+        "x_api": true,
+        "psyops": true,
         "structured_decision_agents": { "any_tags": ["structured-decisions"] },
         "structured_decision_daemons": { "ids": [] },
         "quota_usd": 2.5,
@@ -132,7 +147,7 @@ mod tests {
 
     /// Arguments that differ from the least there can be by `with`.
     fn arguments(with: Value) -> Result<Arguments, serde_json::Error> {
-        let mut given = json!({ "structured_decision_agents": "any", "structured_decision_daemons": { "ids": [] }, "quota_usd": 1, "requests": [] });
+        let mut given = json!({ "x_api": true, "psyops": true, "structured_decision_agents": "any", "structured_decision_daemons": { "ids": [] }, "quota_usd": 1, "requests": [] });
         for (member, value) in with.as_object().expect("an object") {
             match value {
                 Value::Null => given.as_object_mut().expect("an object").remove(member),
@@ -164,8 +179,15 @@ mod tests {
             assert!(arguments(json!({ "structured_decision_agents": word })).is_err(), "{word}");
         }
         // Each is required, and nothing else is taken.
-        for member in ["structured_decision_agents", "structured_decision_daemons", "quota_usd", "requests"] {
+        for member in ["x_api", "psyops", "structured_decision_agents", "structured_decision_daemons", "quota_usd", "requests"] {
             assert!(arguments(json!({ member: null })).is_err(), "{member}");
+        }
+        // Which tools the agent has is said, each way, and by nothing but `true` or `false`.
+        assert_eq!((given.x_api, given.psyops), (true, true));
+        let neither = arguments(json!({ "x_api": false, "psyops": false })).expect("the arguments");
+        assert_eq!((neither.x_api, neither.psyops), (false, false));
+        for no in [json!("yes"), json!(1), json!(["x_api"])] {
+            assert!(arguments(json!({ "x_api": no })).is_err() && arguments(json!({ "psyops": no })).is_err(), "{no}");
         }
         assert!(arguments(json!({ "writes": "free" })).is_err());
         // A request is a kind and a reach, and nothing beside: the old form, with its `actions`, is refused.

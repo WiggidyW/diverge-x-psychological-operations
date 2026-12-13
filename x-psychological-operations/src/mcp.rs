@@ -1,7 +1,14 @@
 //! The MCP server at `/mcp`: the tools an agent calls.
 //!
-//! To add a tool: a parameters type, an entry in [`all`], and an arm
-//! in [`answer`].
+//! To add a tool: a parameters type, an entry in [`all`], an arm in
+//! [`answer`], and its place in [`group`].
+//!
+//! **An agent has the tools its template says it has.** Each tool is
+//! of one group: those that use X's API itself, which the template's
+//! `x_api` gives, and the psyops', which its `psyops` gives. Two are
+//! of both, and every agent has them. A tool the agent does not have
+//! is not listed, and a call of it is refused as a call of a tool
+//! that is not there is.
 
 use std::sync::Arc;
 
@@ -401,6 +408,51 @@ pub fn all() -> Vec<Tool> {
     ]
 }
 
+/// Which of the template's two settings gives an agent a tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Group {
+    /// `x_api`: the tools that use X's API itself, and the write
+    /// queue's, which only a reply or a quote fills.
+    XApi,
+    /// `psyops`: the psyops' tools, and the delivery queue's, which
+    /// only a psyop fills.
+    Psyops,
+    /// Neither: every agent has it. The status, and the X App's
+    /// credits, which a read, a write and a gather all spend.
+    Both,
+}
+
+/// The group the tool `name` is of, where there is such a tool.
+pub fn group(name: &str) -> Option<Group> {
+    Some(match name {
+        "get_me" | "get_post" | "list_replies" | "search_posts" | "list_mentions" | "list_timeline" | "get_user" | "get_users" | "list_following" | "list_followers" | "list_bookmarks" | "open_attachment" => Group::XApi,
+        "create_post" | "reply_to_post" | "quote_post" | "like_post" | "repost_post" | "bookmark_post" | "follow_user" | "unfollow_user" => Group::XApi,
+        "list_write_queue" | "remove_from_write_queue" => Group::XApi,
+        "set_psyop" | "get_psyop" | "list_psyops" | "remove_psyop" | "run_psyop_gather" | "run_psyop_stage" | "run_psyop_cancel" | "list_structured_decision_agents" => Group::Psyops,
+        "list_delivery_queue" | "mark_delivery_handled" => Group::Psyops,
+        "get_status" | "request_credits" => Group::Both,
+        _ => return None,
+    })
+}
+
+/// Why the agent of `state` cannot call the tool `name`, where it
+/// cannot: there is no such tool, or its template does not give it.
+/// A tool that is not registered yet has every tool.
+pub fn withheld(state: &Shared, name: &str) -> Option<String> {
+    let Some(group) = group(name) else { return Some(format!("there is no tool named {name}")) };
+    let Ok(own) = state.own() else { return None };
+    match group {
+        Group::XApi if !own.x_api => Some(format!("there is no tool named {name} for this agent: its template's `x_api` is `false`, so it has none of the tools that use X's API")),
+        Group::Psyops if !own.psyops => Some(format!("there is no tool named {name} for this agent: its template's `psyops` is `false`, so it has none of the psyops' tools")),
+        _ => None,
+    }
+}
+
+/// The tools the agent of `state` has, as `tools/list` states them.
+pub fn offered(state: &Shared) -> Vec<Tool> {
+    all().into_iter().filter(|tool| withheld(state, &tool.name).is_none()).collect()
+}
+
 /// What a tool answers: a value, or content as it is.
 enum Answered {
     /// A value, answered as structure.
@@ -546,12 +598,12 @@ impl ServerHandler for Server {
     }
 
     async fn list_tools(&self, _request: Option<PaginatedRequestParams>, _context: RequestContext<RoleServer>) -> Result<ListToolsResult, ErrorData> {
-        Ok(ListToolsResult::with_all_items(all()))
+        Ok(ListToolsResult::with_all_items(offered(&self.0)))
     }
 
     async fn call_tool(&self, request: CallToolRequestParams, _context: RequestContext<RoleServer>) -> Result<CallToolResponse, ErrorData> {
-        if !all().iter().any(|tool| tool.name == request.name) {
-            return Err(ErrorData::invalid_params(format!("there is no tool named {}", request.name), None));
+        if let Some(why) = withheld(&self.0, &request.name) {
+            return Err(ErrorData::invalid_params(why, None));
         }
         Ok(CallToolResponse::from(call(&self.0, &request.name, request.arguments.clone().unwrap_or_default()).await))
     }
@@ -576,6 +628,37 @@ mod tests {
             let description = tool.description.as_deref().unwrap_or_default();
             assert!(!description.is_empty() && !description.contains('\n') && !description.contains("  "), "{}", tool.name);
         }
+    }
+
+    #[test]
+    fn an_agent_has_the_tools_its_template_gives_it() {
+        // Every tool is of a group: 22 use X's API, 10 are the psyops', and 2 are every agent's.
+        let of = |wanted: Group| all().iter().filter(|tool| group(&tool.name) == Some(wanted)).map(|tool| tool.name.to_string()).collect::<Vec<_>>();
+        assert_eq!((of(Group::XApi).len(), of(Group::Psyops).len(), of(Group::Both)), (22, 10, vec!["request_credits".to_string(), "get_status".to_string()]));
+        assert_eq!(group("no_such_tool"), None);
+        // Before it is registered, a tool has every tool.
+        let unregistered: Shared = Arc::new(crate::state::State::default());
+        assert_eq!((offered(&unregistered).len(), withheld(&unregistered, "get_post"), withheld(&unregistered, "tweet")), (34, None, Some("there is no tool named tweet".to_string())));
+        let with = |x_api: bool, psyops: bool| -> Shared {
+            let state: Shared = Arc::new(crate::state::State::default());
+            let mut own = crate::state::own();
+            (own.x_api, own.psyops) = (x_api, psyops);
+            state.own.set(own).expect("set once");
+            state
+        };
+        let names = |state: &Shared| offered(state).iter().map(|tool| tool.name.to_string()).collect::<Vec<_>>();
+        assert_eq!((offered(&with(true, true)).len(), offered(&with(true, false)).len(), offered(&with(false, true)).len()), (34, 24, 12));
+        // With neither, what every agent has.
+        assert_eq!(names(&with(false, false)), ["request_credits", "get_status"]);
+        // One it does not have is not listed, and is refused by name, with why.
+        let reads = with(true, false);
+        assert!(names(&reads).contains(&"search_posts".to_string()) && names(&reads).contains(&"list_write_queue".to_string()) && !names(&reads).iter().any(|name| name.contains("psyop") || name.contains("delivery")));
+        assert_eq!((withheld(&reads, "get_post"), withheld(&reads, "request_credits")), (None, None));
+        assert_eq!(withheld(&reads, "run_psyop_gather"), Some("there is no tool named run_psyop_gather for this agent: its template's `psyops` is `false`, so it has none of the psyops' tools".to_string()));
+        let ranks = with(false, true);
+        assert!(names(&ranks).contains(&"set_psyop".to_string()) && names(&ranks).contains(&"list_delivery_queue".to_string()) && !names(&ranks).iter().any(|name| name.contains("post") || name.contains("user") || name.contains("write_queue")));
+        assert_eq!((withheld(&ranks, "set_psyop"), withheld(&ranks, "get_status")), (None, None));
+        assert_eq!(withheld(&ranks, "create_post"), Some("there is no tool named create_post for this agent: its template's `x_api` is `false`, so it has none of the tools that use X's API".to_string()));
     }
 
     /// The arguments of a call, from JSON.

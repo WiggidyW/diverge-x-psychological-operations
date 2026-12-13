@@ -25,15 +25,21 @@ use crate::state::{Own, Shared};
 /// And over whoever `requests` reach, **to make a request of them**,
 /// which is how a person is asked to set the tool up.
 ///
-/// It asks nothing over its own agent: it sends it no message.
-fn permissions(structured_decision_agents: &agents::Within, structured_decision_daemons: &Reach<daemons::Listed>, requests: Vec<Asked>) -> Vec<Grant> {
-    let mut permissions = vec![
-        Grant::Agents(agents::Permission::Over { actions: vec![agents::Over::Message, agents::Over::List], within: structured_decision_agents.clone() }),
-        // To ask agents of other daemons: to relay to those daemons,
-        // and to list this daemon's records of them, which is how they
-        // are found. A list of none reaches none.
-        Grant::Daemons(daemons::Permission::Over { actions: vec![daemons::Over::Relay, daemons::Over::List], within: structured_decision_daemons.clone() }),
-    ];
+/// It asks nothing over its own agent: it sends it no message. And
+/// where the agent has no psyops' tools, `ranking` is nothing: no
+/// stage asks an agent, so the tool asks for neither of the first
+/// two.
+fn permissions(ranking: Option<(&agents::Within, &Reach<daemons::Listed>)>, requests: Vec<Asked>) -> Vec<Grant> {
+    let mut permissions = match ranking {
+        Some((structured_decision_agents, structured_decision_daemons)) => vec![
+            Grant::Agents(agents::Permission::Over { actions: vec![agents::Over::Message, agents::Over::List], within: structured_decision_agents.clone() }),
+            // To ask agents of other daemons: to relay to those daemons,
+            // and to list this daemon's records of them, which is how they
+            // are found. A list of none reaches none.
+            Grant::Daemons(daemons::Permission::Over { actions: vec![daemons::Over::Relay, daemons::Over::List], within: structured_decision_daemons.clone() }),
+        ],
+        None => Vec::new(),
+    };
     permissions.extend(requests.into_iter().map(Grant::from));
     permissions
 }
@@ -69,9 +75,9 @@ pub async fn register(State(state): State<Shared>, Json(request): Json<Request>)
     // Rule 2.
     let agent = agent(&request).map_err(|why| (StatusCode::BAD_REQUEST, Json(json!({ "kind": "owner", "error": why }))))?;
     let agents = arguments.agents();
-    let permissions = permissions(&agents, &arguments.structured_decision_daemons, arguments.requests);
+    let permissions = permissions(arguments.psyops.then_some((&agents, &arguments.structured_decision_daemons)), arguments.requests);
     // Rule 3.
-    if state.own.set(Own { agent, template: request.template.clone(), structured_decision_agents: agents, structured_decision_daemons: arguments.structured_decision_daemons, quota }).is_err() {
+    if state.own.set(Own { agent, template: request.template.clone(), structured_decision_agents: agents, structured_decision_daemons: arguments.structured_decision_daemons, quota, x_api: arguments.x_api, psyops: arguments.psyops }).is_err() {
         return Err((StatusCode::CONFLICT, Json(json!({ "kind": "registered", "error": "already registered, and it never changes" }))));
     }
     // Rule 4. From now on the tool asks for what it lacks.
@@ -90,14 +96,17 @@ mod tests {
         let structured_decision_agents: agents::Within = serde_json::from_value(json!({ "any_tags": ["structured-decisions"] })).expect("a reach");
         let none: Reach<daemons::Listed> = serde_json::from_value(json!({ "ids": [] })).expect("a reach");
         assert_eq!(
-            serde_json::to_value(permissions(&structured_decision_agents, &none, Vec::new())).expect("the grants are JSON"),
+            serde_json::to_value(permissions(Some((&structured_decision_agents, &none)), Vec::new())).expect("the grants are JSON"),
             json!([{ "agents": { "actions": ["message", "list"], "within": { "any_tags": ["structured-decisions"] } } }, { "daemons": { "actions": ["relay", "list"], "within": { "ids": [] } } }])
         );
         let requests: Vec<Asked> = serde_json::from_value(json!([{ "accounts": "any" }])).expect("requests");
         // With other daemons, it asks to relay to them and to list them.
         let daemons: Reach<daemons::Listed> = serde_json::from_value(json!({ "any_tags": ["judges"] })).expect("a reach");
-        assert_eq!(serde_json::to_value(permissions(&structured_decision_agents, &daemons, Vec::new())).expect("the grants are JSON")[1], json!({ "daemons": { "actions": ["relay", "list"], "within": { "any_tags": ["judges"] } } }));
-        assert_eq!(serde_json::to_value(permissions(&structured_decision_agents, &none, requests)).expect("the grants are JSON")[2], json!({ "accounts": { "actions": ["request"], "within": "any" } }));
+        assert_eq!(serde_json::to_value(permissions(Some((&structured_decision_agents, &daemons)), Vec::new())).expect("the grants are JSON")[1], json!({ "daemons": { "actions": ["relay", "list"], "within": { "any_tags": ["judges"] } } }));
+        assert_eq!(serde_json::to_value(permissions(Some((&structured_decision_agents, &none)), requests.clone())).expect("the grants are JSON")[2], json!({ "accounts": { "actions": ["request"], "within": "any" } }));
+        // An agent with no psyops' tools has no stage that asks anyone: only whom it may make requests of is asked for.
+        assert_eq!(serde_json::to_value(permissions(None, requests)).expect("the grants are JSON"), json!([{ "accounts": { "actions": ["request"], "within": "any" } }]));
+        assert!(permissions(None, Vec::new()).is_empty());
     }
 
     fn registration(which: Value) -> Request {

@@ -20,6 +20,9 @@ structured decision, and put what passes in the agent's queue.
 - **34 tools**: 12 that read X, 8 that write to it, and 14 of its own
   for its status, its credits, its queue, its write queue and its
   psyops.
+- **A template says which an agent has**: `x_api` gives the 22 that
+  use X's API, `psyops` the 10 psyops' tools, and every agent has the
+  status and the one that asks for credits.
 - **A reply or a quote X's API refuses is posted by a person**: it
   waits in the write queue, and 5 minutes after the last one joined,
   people are asked to post what waits, in the frontend.
