@@ -91,8 +91,11 @@ pub struct State {
     /// Set once the agent's browser profile was put back, or was
     /// found not to be kept.
     pub profiled: tokio::sync::OnceCell<()>,
-    /// The sum of the browser profile last kept or put back.
+    /// The sum of the agent's browser profile last kept or put back.
     pub profile: Mutex<Option<String>>,
+    /// The sum of the console's browser profile last kept or put back,
+    /// while it is in the container.
+    pub console: Mutex<Option<String>>,
     /// The daemon's part in a test's requests, where a test plays it.
     #[cfg(test)]
     pub asking: Option<Arc<crate::asks::fake::Fake>>,

@@ -35,9 +35,11 @@
 //!    after [`AGAIN`], the window manager at once, and with the
 //!    display, everything.
 //! 8. **The browser is asked to end, and not killed**, so that it
-//!    writes its cookies down. The agent's profile is then kept: see
-//!    [`profile`](crate::profile). The console's profile is removed
-//!    once the X App is saved.
+//!    writes its cookies down. Its profile is then kept, and put back
+//!    before the browser next starts with it: see
+//!    [`profile`](crate::profile). The console's is kept once an X
+//!    App is saved, and stays in the container no longer than its
+//!    browser runs.
 //! 9. **The program is not the container's first process.** A browser
 //!    leaves processes behind it when it ends, which only the first
 //!    process can clear away, and this program does not: the image
@@ -55,6 +57,7 @@ use tokio::sync::watch;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::gate::Mode;
+use crate::profile::Which;
 use crate::state::{Shared, State};
 use crate::x::client::encoded;
 
@@ -83,8 +86,8 @@ pub const SIGN_IN: &str = "https://x.com/";
 /// X, as the account sees it.
 pub const HOME: &str = "https://x.com/home";
 
-/// The browser's profile while an X App is registered: rule 4.
-const CONSOLE_PROFILE: &str = "/root/x-app";
+/// The browser's profile at X's console: rule 4.
+pub const CONSOLE_PROFILE: &str = "/root/x-app";
 
 /// The agent's profile: rule 4.
 pub const PROFILE: &str = "/root/account";
@@ -328,9 +331,10 @@ async fn ended(mut child: Child) {
 async fn closed(state: &State, child: Child, was: &Shown) {
     ended(child).await;
     if was.profile == PROFILE {
-        crate::profile::kept(state).await;
-    } else if *state.mode.borrow() != Mode::XApp {
-        let _ = tokio::fs::remove_dir_all(CONSOLE_PROFILE).await;
+        crate::profile::kept(state, Which::Account).await;
+    } else {
+        let registering = *state.mode.borrow() == Mode::XApp;
+        crate::profile::console_ended(state, registering).await;
     }
 }
 
@@ -406,11 +410,8 @@ async fn session(state: &State) -> Result<(), String> {
                     closed(state, child, &was).await;
                 }
                 tokio::time::sleep(wait).await;
-                if wanted.profile == PROFILE {
-                    // Rule 8: the console's profile is not kept past the X App's saving.
-                    let _ = tokio::fs::remove_dir_all(CONSOLE_PROFILE).await;
-                    crate::profile::restored(state).await;
-                }
+                // Rule 8: each profile is put back where it is kept.
+                crate::profile::restored(state, if wanted.profile == PROFILE { Which::Account } else { Which::Console }).await;
                 match program(BROWSER).args(started_with(&wanted)).spawn() {
                     Ok(child) => {
                         desktop.say(true, "running", None);
