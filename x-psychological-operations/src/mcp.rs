@@ -18,7 +18,7 @@ use crate::NAME;
 use crate::cache::age;
 use crate::page::Asked;
 use crate::psyops::{self, Psyop};
-use crate::read::{self, Posts};
+use crate::read::{self, Listed, Posts};
 use crate::state::Shared;
 use crate::write::{self, Act, Posting};
 use crate::{queue, run};
@@ -44,6 +44,11 @@ pub struct Me {
 pub struct OfPost {
     /// The post's id.
     pub post_id: String,
+    /// Whether to ask X for the pictures and videos of what is read,
+    /// which costs 0.005 each. Absent, `false`: a post then says only
+    /// how many it has, as `media_count`.
+    #[serde(default)]
+    pub media: bool,
     /// How old, in seconds, an answer from the cache may be. Absent,
     /// 900. `0` always asks X. 86400 at most.
     #[serde(default)]
@@ -63,6 +68,11 @@ pub struct Search {
     /// The `next` of the page before, to have the page after it.
     #[serde(default)]
     pub after: Option<String>,
+    /// Whether to ask X for the pictures and videos of what is read,
+    /// which costs 0.005 each. Absent, `false`: a post then says only
+    /// how many it has, as `media_count`.
+    #[serde(default)]
+    pub media: bool,
     /// How old, in seconds, an answer from the cache may be. Absent,
     /// 900. `0` always asks X. 86400 at most.
     #[serde(default)]
@@ -82,6 +92,11 @@ pub struct Replies {
     /// The `next` of the page before, to have the page after it.
     #[serde(default)]
     pub after: Option<String>,
+    /// Whether to ask X for the pictures and videos of what is read,
+    /// which costs 0.005 each. Absent, `false`: a post then says only
+    /// how many it has, as `media_count`.
+    #[serde(default)]
+    pub media: bool,
     /// How old, in seconds, an answer from the cache may be. Absent,
     /// 900. `0` always asks X. 86400 at most.
     #[serde(default)]
@@ -98,6 +113,11 @@ pub struct Page {
     /// The `next` of the page before, to have the page after it.
     #[serde(default)]
     pub after: Option<String>,
+    /// Whether to ask X for the pictures and videos of what is read,
+    /// which costs 0.005 each. Absent, `false`: a post then says only
+    /// how many it has, as `media_count`.
+    #[serde(default)]
+    pub media: bool,
     /// How old, in seconds, an answer from the cache may be. Absent,
     /// 900. `0` always asks X. 86400 at most.
     #[serde(default)]
@@ -110,6 +130,19 @@ pub struct Page {
 pub struct OfUser {
     /// The user's handle, with or without its `@`.
     pub handle: String,
+    /// How old, in seconds, an answer from the cache may be. Absent,
+    /// 900. `0` always asks X. 86400 at most.
+    #[serde(default)]
+    pub max_age_seconds: Option<u64>,
+}
+
+/// What `get_users` takes.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OfUsers {
+    /// The users' ids, 1 to 100: each as a post states its
+    /// `author_id`, or as `get_user` states an `id`.
+    pub user_ids: Vec<String>,
     /// How old, in seconds, an answer from the cache may be. Absent,
     /// 900. `0` always asks X. 86400 at most.
     #[serde(default)]
@@ -264,8 +297,11 @@ const LISTS: &str = "`count` is how many to answer at most, 50 where absent. `mo
 const WRITES: &str = "It is charged when X takes it, and the answer states `cost` and `left`, of this agent's quota for 24 hours, in US dollars. One the quota would not cover is refused, and one X refuses is an error with X's reason, which costs nothing.";
 
 /// What every tool that reads X says of money and of the cache.
-const READS: &str = "Answered from the cache where it holds what X answered this same call no longer ago than `max_age_seconds`, 900 where absent, which costs nothing; every agent of this tool shares the cache. \
-                     Otherwise X is asked, and charges for each post and each user it gives back, once in a UTC day. The answer states `cost` and `left`, of this agent's quota for 24 hours, in US dollars, and `cached` and `fetched`. A call the quota would not cover at its most is refused.";
+const READS: &str = "Answered from the cache where it holds what X answered this same call no longer ago than `max_age_seconds`, 900 where absent, which costs nothing. \
+                     Otherwise X is asked, and what it gives back is paid for, each time. The answer states `cost` and `left`, of this agent's quota for 24 hours, in US dollars, and `cached` and `fetched`. A call the quota would not cover at its most is refused.";
+
+/// What every tool that reads posts says of them.
+const POSTS: &str = "A post states its author by `author_id` alone, since X charges for an author as for a user: `get_users` reads the users of ids. With `media`, X is asked for each post's pictures and videos too, at 0.005 each; without, a post says how many it has as `media_count`.";
 
 /// What every tool that lists says of its pages.
 const PAGES: &str = "`count` is how many to ask X for. `next`, where there is one, is given as `after` to have the page after; X gives no way back.";
@@ -279,23 +315,24 @@ pub fn all() -> Vec<Tool> {
         tool::<Me>("get_me", &format!("The X account this agent is: its `id`, its `handle`, its `name`. Costs 0.010. {READS}")),
         tool::<OfPost>(
             "get_post",
-            &format!("One post of X, by its `post_id`: its `id`, its `author`'s handle and `author_name`, its `text`, when it was made as `created_at`, its `likes`, `reposts`, `replies`, `quotes` and `views`, its `media`, each a picture or a video with its `type` and `url`, and the post it is `in_reply_to`, `quoted` or `reposted`. Costs 0.005, and 0.010 for its author. {READS}"),
+            &format!("One post of X, by its `post_id`: its `id`, its `author_id`, its `text`, when it was made as `created_at`, its `likes`, `reposts`, `replies`, `quotes` and `views`, its `media_count`, and the post it is `in_reply_to`, `quoted` or `reposted`. With `media`, its `media` too, each a picture or a video with its `type` and `url`. Costs 0.005, and 0.005 for each picture or video asked for. {POSTS} What is kept of it in the cache is this agent's account's alone. {READS}"),
         ),
         tool::<Replies>(
             "list_replies",
-            &format!("The direct replies to a post, made in the last seven days, newest first, as `posts`, each as `get_post` states one. X is asked for the post's conversation and charges for all of it, 0.005 a post and 0.010 an author; the replies to the post itself are answered. {PAGES} {READS}"),
+            &format!("The direct replies to a post, made in the last seven days, newest first, as `posts`, each as `get_post` states one. X is asked for the post's conversation and charges for all of it, 0.005 a post; the replies to the post itself are answered. {POSTS} Every agent of this tool shares what the cache keeps of it. {PAGES} {READS}"),
         ),
-        tool::<Search>("search_posts", &format!("X's recent search, the last seven days, for `query`, as X writes a query: newest first, as `posts`, each as `get_post` states one. Costs 0.005 for each post and 0.010 for each author. {PAGES} {READS}")),
-        tool::<Page>("list_mentions", &format!("The posts that mention this account, newest first, as `posts`, each as `get_post` states one. `count` is 5 at least. Costs 0.005 for each post and 0.010 for each author. {PAGES} {READS}")),
-        tool::<Page>("list_timeline", &format!("This account's home timeline, newest first, as `posts`, each as `get_post` states one. Costs 0.005 for each post and 0.010 for each author. {PAGES} {READS}")),
-        tool::<OfUser>("get_user", &format!("A user of X, by its `handle`: its `id`, its `handle`, its `name`, its `bio`, its `picture`'s address, how many it is `following` and has as `followers`, and whether it is `protected`. Costs 0.010. {READS}")),
+        tool::<Search>("search_posts", &format!("X's recent search, the last seven days, for `query`, as X writes a query: newest first, as `posts`, each as `get_post` states one. Costs 0.005 for each post. {POSTS} Every agent of this tool shares what the cache keeps of it. {PAGES} {READS}")),
+        tool::<Page>("list_mentions", &format!("The posts that mention this account, newest first, as `posts`, each as `get_post` states one. `count` is 5 at least. Costs 0.005 for each post. {POSTS} {PAGES} {READS}")),
+        tool::<Page>("list_timeline", &format!("This account's home timeline, newest first, as `posts`, each as `get_post` states one. Costs 0.005 for each post. {POSTS} {PAGES} {READS}")),
+        tool::<OfUser>("get_user", &format!("A user of X, by its `handle`: its `id`, its `handle`, its `name`, its `bio`, its `picture`'s address, how many it is `following` and has as `followers`, and whether it is `protected`. Costs 0.010. Every agent of this tool shares what the cache keeps of it. {READS}")),
+        tool::<OfUsers>("get_users", &format!("Users of X, by their `user_ids`, 1 to 100, as `users`, in the order asked, each as `get_user` states one: who wrote a post, by the post's `author_id`. `missing` lists the ids X has no user of. Costs 0.010 for each user X gives back. Every agent of this tool shares what the cache keeps of it. {READS}")),
         tool::<Users>("list_following", &format!("The accounts a user follows, as `users`, each as `get_user` states one, and `of`, the user. Costs 0.010 for each user, and 0.010 for the user asked of. {PAGES} {READS}")),
         tool::<Users>("list_followers", &format!("The accounts that follow a user, as `users`, each as `get_user` states one, and `of`, the user. Costs 0.010 for each user, and 0.010 for the user asked of. {PAGES} {READS}")),
-        tool::<Page>("list_bookmarks", &format!("This account's bookmarked posts, as `posts`, each as `get_post` states one. Costs 0.005 for each post and 0.010 for each author. {PAGES} {READS}")),
+        tool::<Page>("list_bookmarks", &format!("This account's bookmarked posts, as `posts`, each as `get_post` states one. Costs 0.005 for each post. {POSTS} {PAGES} {READS}")),
         tool::<Attachment>(
             "open_attachment",
-            "A picture or a video of a post, as content to look at. `url` is one `get_post` stated among that post's `media`: its `url`, or a video's `preview`. Answers content: first a text block of JSON with the `post_id`, the `url`, its `type`, its `bytes`, and what reading the post cost; then the picture or the video itself. \
-             The post is read as `get_post` reads it, from the cache where it can be. The picture or video is fetched from its address, which X does not charge for, and is not kept. An address that is not one of the post's is refused.",
+            "A picture or a video of a post, as content to look at. `url` is one `get_post` stated among that post's `media`, when asked with `media`: its `url`, or a video's `preview`. Answers content: first a text block of JSON with the `post_id`, the `url`, its `type`, its `bytes`, and what reading the post cost; then the picture or the video itself. \
+             The post is read as `get_post` reads it with `media`, from the cache where it can be: 0.005, and 0.005 for each picture or video it has. The picture or video is fetched from its address, which X does not charge for, and is not kept. An address that is not one of the post's is refused.",
         ),
         tool::<Text>("create_post", &format!("Post `text` on X as this account, 1 to 280 characters, and answer the post's `id`. Costs 0.015, or 0.200 where `text` holds a link, which is anything X would make one of: an address, or a name with a dot in it, as `example.com`. {WRITES}")),
         tool::<TextOn>("reply_to_post", &format!("Reply to a post with `text`, 1 to 280 characters, and answer the reply's `id`. A post is replied to once: a second reply is refused, and costs nothing. Where X refuses it because this account is no part of that conversation, which X's API does and X's site does not, it is kept for a person to post by hand as this account: the answer states `queued`, its `write_queue_id` and X's reason as `why`, it costs nothing, and it counts as done. `list_write_queue` lists what waits. Costs 0.015, or 0.200 where `text` holds a link. {WRITES}")),
@@ -315,7 +352,7 @@ pub fn all() -> Vec<Tool> {
              `sort`, how posts of one priority are ordered: `newest`, `oldest`, `likes`, `reposts`, `replies`; `stages`, 5 at most, in order; and `message`, what this agent reads beside each post queued. \
              A stage is `{\"type\": \"bare\"}`, which asks nobody; `{\"type\": \"rate\", \"agent\": …, \"instructions\": …, \"levels\": […]}`, which asks an agent which of `levels`, from least to most, each post is, and scores it 0 at the first and 1 at the last; or `{\"type\": \"rank\", \"agent\": …, \"instructions\": …}`, which asks an agent which of a `pool` of posts, 10 where absent, over `rounds`, 3 where absent, and scores each by how it was chosen. \
              `agent` is one `list_structured_decision_agents` answers, named as it is there: `{\"template\": …, \"index\": …}`, with its `relay` where it has one. An agent is never named by its name. `author`, `metrics` and `images` have the agent shown who wrote a post, its counts and its pictures. `output_threshold` keeps posts at or above a score, and `output_top`, `{\"type\": \"fixed\", \"value\": 5}` or `{\"type\": \"fraction\", \"value\": 0.2}`, the best few. \
-             Refused, with why, where it could not run. It runs only when `run_psyop_gather` begins a run of it. Setting one that has a run begun scraps the run, and `scrapped` says so. Answers the `name`, `replaced`, and `max_cost`, the most one run of it can cost at X, in US dollars: each source's `max_posts`, and X's smallest page past it, at 0.015 a post with its author. A run costs less by what X charged for already that day and what the cache answers. Setting it costs nothing.",
+             Refused, with why, where it could not run. It runs only when `run_psyop_gather` begins a run of it. Setting one that has a run begun scraps the run, and `scrapped` says so. Answers the `name`, `replaced`, and `max_cost`, the most one run of it can cost at X, in US dollars: each source's `max_posts`, and X's smallest page past it, at 0.005 a post, and 0.020 more a post where a stage has `images`, for its pictures and videos. A run costs less by what the cache answers and what X has fewer of. Setting it costs nothing.",
         ),
         tool::<Named>("get_psyop", "A psyop, by its `name`: the `psyop` as it was set, `max_cost`, the most one run of it can cost at X, when it was `set_at`, whether a step of it is `running`, `progress` where a run is begun, with the `next` stage and how many `posts` wait for it, when it `last_ran`, and its `last_outcome`: how many posts were `gathered`, how many `passed` each stage, how many were `queued` and what it `cost`, or the step it failed at and `why`. It costs nothing."),
         tool::<Listing>("list_psyops", &format!("This agent's psyops, by name, as `psyops`: each with its `name`, how many `sources` and `stages` it has, its `max_cost` for one run, whether it is `running`, when it `last_ran` and its `last_outcome`. `after` and `before` are a name. {LISTS} It costs nothing.")),
@@ -358,32 +395,36 @@ async fn answer(state: &Shared, name: &str, arguments: JsonObject) -> Result<Ans
     match name {
         "get_me" => value(read::get_me(state, age(parameters::<Me>(arguments)?.max_age_seconds)?, now).await),
         "get_post" => {
-            let OfPost { post_id, max_age_seconds } = parameters(arguments)?;
-            value(read::get_post(state, &post_id, age(max_age_seconds)?, now).await)
+            let OfPost { post_id, media, max_age_seconds } = parameters(arguments)?;
+            value(read::get_post(state, &post_id, media, age(max_age_seconds)?, now).await)
         }
         "list_replies" => {
-            let Replies { post_id, count, after, max_age_seconds } = parameters(arguments)?;
-            value(read::list_posts(state, name, Posts::Replies(&post_id), count, after.as_deref(), age(max_age_seconds)?, now).await)
+            let Replies { post_id, count, after, media, max_age_seconds } = parameters(arguments)?;
+            value(read::list_posts(state, name, Posts::Replies(&post_id), Listed { count, after: after.as_deref(), media }, age(max_age_seconds)?, now).await)
         }
         "search_posts" => {
-            let Search { query, count, after, max_age_seconds } = parameters(arguments)?;
+            let Search { query, count, after, media, max_age_seconds } = parameters(arguments)?;
             if query.trim().is_empty() {
                 return Err("`query` is what to search for, and is empty".to_string());
             }
-            value(read::list_posts(state, name, Posts::Search(&query), count, after.as_deref(), age(max_age_seconds)?, now).await)
+            value(read::list_posts(state, name, Posts::Search(&query), Listed { count, after: after.as_deref(), media }, age(max_age_seconds)?, now).await)
         }
         "list_mentions" | "list_timeline" | "list_bookmarks" => {
-            let Page { count, after, max_age_seconds } = parameters(arguments)?;
+            let Page { count, after, media, max_age_seconds } = parameters(arguments)?;
             let list = match name {
                 "list_mentions" => Posts::Mentions,
                 "list_timeline" => Posts::Timeline,
                 _ => Posts::Bookmarks,
             };
-            value(read::list_posts(state, name, list, count, after.as_deref(), age(max_age_seconds)?, now).await)
+            value(read::list_posts(state, name, list, Listed { count, after: after.as_deref(), media }, age(max_age_seconds)?, now).await)
         }
         "get_user" => {
             let OfUser { handle, max_age_seconds } = parameters(arguments)?;
             value(read::get_user(state, &handle, age(max_age_seconds)?, now).await)
+        }
+        "get_users" => {
+            let OfUsers { user_ids, max_age_seconds } = parameters(arguments)?;
+            value(read::get_users(state, &user_ids, age(max_age_seconds)?, now).await)
         }
         "list_following" | "list_followers" => {
             let Users { handle, count, after, max_age_seconds } = parameters(arguments)?;
@@ -498,7 +539,7 @@ mod tests {
     fn every_tool_is_named_once_and_no_description_breaks_a_line() {
         let all = all();
         let mut names: Vec<&str> = all.iter().map(|tool| tool.name.as_ref()).collect();
-        assert_eq!(names.len(), 32);
+        assert_eq!(names.len(), 33);
         names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), all.len());

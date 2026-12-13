@@ -384,9 +384,9 @@ mod tests {
             // `1` is bad; the rest are good or fair. Of those, `4` is chosen most, then `3`.
             *fake.decider.lock().expect("the fake") = Some(deciding(|id| if id == "1" { 0 } else if id == "2" { 1 } else { 2 }, |id| match id { "4" => 5.0, "3" => 3.0, _ => 2.0 }));
             x.answer(200, answered(&[("1", "7", "a", 0), ("2", "7", "b", 0), ("3", "8", "c", 0), ("4", "8", "d", 0)], None));
-            // Rule 3: four posts and two authors, kept for stage 1.
-            assert_eq!(gather(&state, "eth", HOUR, at(0)).await, Ok(json!({ "name": "eth", "gathered": 4, "cost": 0.04, "next": { "stage": 1, "of": 2 } })));
-            assert_eq!(psyops::get(&state, "eth").await.expect("a psyop")["progress"], json!({ "next": { "stage": 1, "of": 2 }, "posts": 4, "gathered": 4, "passed": [], "cost": 0.04 }));
+            // Rule 3: four posts, kept for stage 1.
+            assert_eq!(gather(&state, "eth", HOUR, at(0)).await, Ok(json!({ "name": "eth", "gathered": 4, "cost": 0.02, "next": { "stage": 1, "of": 2 } })));
+            assert_eq!(psyops::get(&state, "eth").await.expect("a psyop")["progress"], json!({ "next": { "stage": 1, "of": 2 }, "posts": 4, "gathered": 4, "passed": [], "cost": 0.02 }));
             // Rule 2: no second gather, and no stage but the next.
             assert!(gather(&state, "eth", HOUR, at(1)).await.expect_err("begun").contains("its next step is stage 1 of 2"));
             assert!(stage(&state, "eth", 2, at(1)).await.expect_err("out of turn").contains("stage 1 of the psyop `eth` has not run yet"));
@@ -394,7 +394,7 @@ mod tests {
             assert_eq!(stage(&state, "eth", 1, at(2)).await, Ok(json!({ "name": "eth", "stage": 1, "of": 2, "given": 4, "passed": 3, "next": { "stage": 2, "of": 2 } })));
             assert!(stage(&state, "eth", 1, at(3)).await.expect_err("ran").contains("stage 1 of the psyop `eth` has run already in this run: the next step is stage 2 of 2"));
             // Rule 5: the last stage delivers.
-            assert_eq!(stage(&state, "eth", 2, at(4)).await, Ok(json!({ "name": "eth", "stage": 2, "of": 2, "given": 3, "passed": 2, "ended": "delivered", "queued": 2, "in_queue": 2, "cost": 0.04 })));
+            assert_eq!(stage(&state, "eth", 2, at(4)).await, Ok(json!({ "name": "eth", "stage": 2, "of": 2, "given": 3, "passed": 2, "ended": "delivered", "queued": 2, "in_queue": 2, "cost": 0.02 })));
             assert_eq!(queued(&state).await, [("4".to_string(), 0.5), ("3".to_string(), 0.3)]);
             // Rule 6: nothing of the run is kept, and the next begins with a gather.
             let got = psyops::get(&state, "eth").await.expect("a psyop");
@@ -460,7 +460,7 @@ mod tests {
             // Rule 5: the gather is the last step.
             seed(&state, true, Some(at(172_800))).await;
             x.answer(200, answered(&[("1", "7", "a", 0)], None));
-            assert_eq!(gather(&state, "t", HOUR, at(0)).await, Ok(json!({ "ended": "delivered", "gathered": 1, "passed": [], "queued": 1, "cost": 0.015, "in_queue": 1, "name": "t" })));
+            assert_eq!(gather(&state, "t", HOUR, at(0)).await, Ok(json!({ "ended": "delivered", "gathered": 1, "passed": [], "queued": 1, "cost": 0.005, "in_queue": 1, "name": "t" })));
             assert_eq!(psyops::get(&state, "t").await.expect("a psyop").get("progress"), None);
             // It is let go of when it ends, however it ends.
             assert!(state.running.lock().expect("running").is_empty());
@@ -475,7 +475,7 @@ mod tests {
             state.mode.send_replace(crate::gate::Mode::Idle);
             let _asks = state.asks_fake();
             let timeline = |posts: u64| psyop(json!({ "sources": [{ "type": "timeline", "max_posts": posts }] }));
-            for (name, it) in [("big", timeline(70)), ("mid", timeline(30)), ("small", timeline(20)), ("fy", psyop(json!({ "sources": [{ "type": "for_you", "max_posts": 40 }] })))] {
+            for (name, it) in [("big", timeline(210)), ("mid", timeline(90)), ("small", timeline(60)), ("fy", psyop(json!({ "sources": [{ "type": "for_you", "max_posts": 120 }] })))] {
                 psyops::set(&state, name, it, at(0)).await.expect("set");
             }
             // Rule 9: the quota is a dollar. One that could cost more is refused, and X is asked nothing.
@@ -498,14 +498,14 @@ mod tests {
             assert!(why.contains("could cost 0.45 US dollars, and 0.4 is left of the 1") && why.contains("0.6 more is held for calls that run now"), "{why}");
             // And so is any other call that spends.
             let ready = credentials::ready(&state, at(2)).await.expect("ready");
-            let paging = crate::read::Paging { count: 30, after: None, age: 900, hold: None };
+            let paging = crate::read::Paging { count: 90, after: None, media: false, age: 900, hold: None };
             let why = crate::read::page(&state, &ready, "search_posts", crate::read::Posts::Search("a"), paging, at(2)).await.expect_err("held by another").to_string();
             assert!(why.contains("`search_posts` could cost 0.45 US dollars, and 0.4 is left of the 1") && why.contains("0.6 more is held"), "{why}");
             assert_eq!(x.count(), 0);
             // One that could cost 0.30 is covered, holds beside it, and lets go of what it did not spend.
             x.answer(200, answered(&[("1", "7", "a", 5)], None));
             let small = gather(&state, "small", HOUR, at(3)).await.expect("gathered");
-            assert_eq!((small["cost"].clone(), small["queued"].clone(), state.holds.held()), (json!(0.015), json!(1), 600));
+            assert_eq!((small["cost"].clone(), small["queued"].clone(), state.holds.held()), (json!(0.005), json!(1), 600));
             // A cancel lets go of what the wait held.
             cancel(&state, "fy", at(4)).await.expect("cancelled");
             assert!(waiting.await.expect("the gather").expect_err("cancelled").contains("the run was cancelled"));

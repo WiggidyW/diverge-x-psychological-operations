@@ -299,7 +299,7 @@ mod tests {
             // Rules 6 and 7: enough. The gather goes on, and reads what was saved through the API.
             let gathered = gathering.await.expect("the gather").expect("gathered");
             assert_eq!((gathered["gathered"].clone(), gathered["queued"].clone(), gathered["ended"].clone()), (json!(2), json!(2), json!("delivered")));
-            assert_eq!(x.calls(), [format!("GET {}", calls::posts(&["103", "101"]))]);
+            assert_eq!(x.calls(), [format!("GET {}", calls::posts(&["103", "101"], false))]);
             assert_eq!((mode(&state), asks.withdrawn(1), scrolled(instance).await, shown(&state).await), (Mode::Idle, true, Ok(0), None));
             // Outside the mode, a Save is refused.
             assert!(saved(&state, at(4)).await.expect_err("no wait").contains("no psyop is waiting"));
@@ -335,7 +335,7 @@ mod tests {
             // Rule 9: another psyop waits in line meanwhile, and one whose time runs out there asked nobody.
             psyops::set(&state, "other", psyop(json!({ "sources": [{ "type": "for_you", "max_posts": 2 }] })), at(11)).await.expect("set");
             assert!(run::gather(&state, "other", Duration::from_millis(300), at(11)).await.expect_err("in line").contains("the psyop was still in line after 0 seconds"));
-            assert_eq!((asks.texts().len(), shown(&state).await.expect("a wait")["psyop"].clone(), state.holds.held()), (2, json!("fy"), 30));
+            assert_eq!((asks.texts().len(), shown(&state).await.expect("a wait")["psyop"].clone(), state.holds.held()), (2, json!("fy"), 10));
             assert_eq!(run::cancel(&state, "fy", at(12)).await, Ok(json!({ "name": "fy", "cancelled": true, "was": "a gather in progress" })));
             assert!(gathering.await.expect("the gather").expect_err("cancelled").contains("the run was cancelled"));
             assert_eq!((mode(&state), asks.withdrawn(1), scrolled(instance).await), (Mode::Idle, true, Ok(0)));
@@ -389,7 +389,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(150)).await;
             assert!(scrolled_for("fy") && asks.texts().len() == 1 && !second.is_finished());
             // Each holds what it could cost, in line as at the front.
-            assert_eq!(state.holds.held(), 45);
+            assert_eq!(state.holds.held(), 15);
             // A cancel takes one out of the line, and leaves the one at the front as it is.
             assert_eq!(run::cancel(&state, "other", at(1)).await.expect("cancelled")["cancelled"], json!(true));
             assert!(second.await.expect("the gather").expect_err("cancelled").contains("the run was cancelled"));

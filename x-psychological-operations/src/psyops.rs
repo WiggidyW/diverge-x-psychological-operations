@@ -26,7 +26,7 @@ use sqlx::{PgPool, Row as _};
 
 use crate::decisions::{Reached, StructuredDecisionAgent, Whom, routed};
 use crate::arguments::Mills;
-use crate::money::{POST, USER, usd};
+use crate::money::{self, usd};
 use crate::page::{self, Asked};
 use crate::read::{Posts, said};
 use crate::state::State;
@@ -305,16 +305,25 @@ pub fn check(psyop: &Psyop) -> Result<(), String> {
     Ok(())
 }
 
+impl Psyop {
+    /// Whether its gathering asks X for the posts' pictures and
+    /// videos: where a stage shows them.
+    pub fn media(&self) -> bool {
+        self.stages.iter().any(|stage| stage.images)
+    }
+}
+
 /// The most one run of a psyop can cost at X, which is the most its
 /// gathering can: for each source, the most posts it can read, each
-/// with an author. Nothing else of a run is X's.
+/// with its pictures and videos where a stage shows them. Nothing
+/// else of a run is X's.
 ///
 /// A source reads `max_posts` at most, save for what X's smallest page
 /// adds: a search is asked for 10 at least and mentions for 5, so the
 /// last page of one may give up to 9 or 4 past it. A run costs less
-/// than this by whatever X had charged for already that day, whatever
-/// the cache answers, and whatever a For You source's filter rules
-/// out before it is read.
+/// than this by whatever the cache answers, whatever X has fewer of,
+/// and whatever a For You source's filter rules out before it is
+/// read.
 pub fn max_cost(psyop: &Psyop) -> Mills {
     psyop
         .sources
@@ -325,9 +334,9 @@ pub fn max_cost(psyop: &Psyop) -> Mills {
                 SourceType::Mentions => Posts::Mentions.least(),
                 SourceType::Timeline | SourceType::ForYou => 1,
             } - 1;
-            Mills::try_from(source.max_posts.unwrap_or(POSTS) + past).unwrap_or(Mills::MAX).saturating_mul(POST + USER)
+            money::of_posts(source.max_posts.unwrap_or(POSTS).saturating_add(past), psyop.media())
         })
-        .sum()
+        .fold(0, Mills::saturating_add)
 }
 
 /// A psyop, as it is kept.
@@ -539,9 +548,13 @@ pub mod tests {
             "message": "Worth a reply."
         }));
         assert_eq!(check(&read), Ok(()));
-        // A search of 100, and 9 past it; mentions of 50, and 4 past them; each post with an author.
-        assert_eq!(max_cost(&read), (109 + 54) * 15);
-        assert_eq!((max_cost(&psyop(json!({ "sources": [{ "type": "timeline" }] }))), max_cost(&psyop(json!({ "sources": [{ "type": "for_you", "max_posts": 30 }, { "type": "timeline", "max_posts": 10 }] })))), (1500, 600));
+        // A search of 100, and 9 past it; mentions of 50, and 4 past them.
+        // Neither stage shows pictures: each post at 0.005, and X's smallest page past each source.
+        assert_eq!(max_cost(&read), (109 + 54) * 5);
+        assert_eq!((max_cost(&psyop(json!({ "sources": [{ "type": "timeline" }] }))), max_cost(&psyop(json!({ "sources": [{ "type": "for_you", "max_posts": 30 }, { "type": "timeline", "max_posts": 10 }] })))), (500, 200));
+        // A stage that shows pictures has every post asked with its media: four at most, at 0.005 each.
+        let shown = psyop(json!({ "sources": [{ "type": "search", "query": "a", "max_posts": 11 }], "stages": [{ "type": "bare" }, { "type": "rate", "agent": { "template": "aa11", "index": 0 }, "instructions": "?", "levels": ["no", "yes"], "images": true }] }));
+        assert_eq!((shown.media(), read.media(), max_cost(&shown)), (true, false, 20 * 25));
         assert_eq!((read.sources[1].filter.as_ref().and_then(|filter| filter.min_likes), read.stages[1].output_top, read.stages[0].author), (Some(2), Some(Top::Fixed { value: 5 }), false));
         // The least there is to one: a source, and nothing else.
         let least = psyop(json!({ "sources": [{ "type": "timeline" }] }));
@@ -595,19 +608,19 @@ pub mod tests {
         block_on(async {
             let Some((state, _x)) = faked("psyops").await else { return };
             let bare = json!({ "sources": [{ "type": "timeline" }], "message": "Look." });
-            assert_eq!(set(&state, "b", psyop(bare.clone()), at(0)).await, Ok(json!({ "name": "b", "replaced": false, "max_cost": 1.5 })));
+            assert_eq!(set(&state, "b", psyop(bare.clone()), at(0)).await, Ok(json!({ "name": "b", "replaced": false, "max_cost": 0.5 })));
             // Rule 2: a stage's agent is one of the structured decision agents.
             let ranked = json!({ "sources": [{ "type": "timeline" }], "stages": [{ "type": "rank", "agent": { "template": "aa11", "index": 0 }, "instructions": "Which?" }] });
             // And is never named by its name.
             assert!(serde_json::from_value::<Psyop>(json!({ "sources": [{ "type": "timeline" }], "stages": [{ "type": "rank", "agent": { "name": "judge" }, "instructions": "Which?" }] })).is_err());
             assert!(set(&state, "a", psyop(ranked.clone()), at(1)).await.expect_err("no agent").contains("is not one of this tool's structured decision agents"));
             state.decisions_fake().structured_decision_agents.lock().expect("the fake").push(judge());
-            assert_eq!(set(&state, "a", psyop(ranked), at(1)).await, Ok(json!({ "name": "a", "replaced": false, "max_cost": 1.5 })));
+            assert_eq!(set(&state, "a", psyop(ranked), at(1)).await, Ok(json!({ "name": "a", "replaced": false, "max_cost": 0.5 })));
             // One of the same template and index on another daemon is another agent.
             let elsewhere = json!({ "sources": [{ "type": "timeline" }], "stages": [{ "type": "rank", "agent": { "template": "aa11", "index": 0, "relay": ["3xK9"] }, "instructions": "Which?" }] });
             assert!(set(&state, "a", psyop(elsewhere.clone()), at(2)).await.expect_err("no agent").contains("is not one of this tool's structured decision agents"));
             state.decisions_fake().structured_decision_agents.lock().expect("the fake").push(StructuredDecisionAgent { relay: Some(serde_json::from_value(json!(["3xK9"])).expect("a route")), ..judge() });
-            assert_eq!(set(&state, "a", psyop(elsewhere), at(2)).await, Ok(json!({ "name": "a", "replaced": true, "max_cost": 1.5 })));
+            assert_eq!(set(&state, "a", psyop(elsewhere), at(2)).await, Ok(json!({ "name": "a", "replaced": true, "max_cost": 0.5 })));
             let listed = structured_decision_agents(&state, Asked::default()).await.expect("listed");
             assert_eq!(listed["structured_decision_agents"], json!([
                 { "template": "aa11", "index": 0, "name": "judge", "tags": ["structured-decisions"] },
@@ -624,9 +637,9 @@ pub mod tests {
             assert!(structured_decision_agents(&state, Asked { after: Some("judge"), before: None, count: None }).await.expect_err("no place").contains("names no agent"));
             assert!(set(&state, "", psyop(bare.clone()), at(2)).await.is_err());
             let got = get(&state, "b").await.expect("a psyop");
-            assert_eq!(got, json!({ "name": "b", "psyop": { "sources": [{ "type": "timeline" }], "sort": "newest", "stages": [], "message": "Look." }, "max_cost": 1.5, "set_at": "2027-01-15T08:00:00Z", "running": false }));
+            assert_eq!(got, json!({ "name": "b", "psyop": { "sources": [{ "type": "timeline" }], "sort": "newest", "stages": [], "message": "Look." }, "max_cost": 0.5, "set_at": "2027-01-15T08:00:00Z", "running": false }));
             let listed = list(&state, Asked::default()).await.expect("listed");
-            assert_eq!(listed, json!({ "psyops": [{ "name": "a", "sources": 1, "stages": 1, "max_cost": 1.5, "running": false }, { "name": "b", "sources": 1, "stages": 0, "max_cost": 1.5, "running": false }], "more_before": false, "more_after": false }));
+            assert_eq!(listed, json!({ "psyops": [{ "name": "a", "sources": 1, "stages": 1, "max_cost": 0.5, "running": false }, { "name": "b", "sources": 1, "stages": 0, "max_cost": 0.5, "running": false }], "more_before": false, "more_after": false }));
             assert_eq!(list(&state, Asked { after: Some("a"), before: None, count: Some(1) }).await.expect("listed")["psyops"][0]["name"], json!("b"));
             // Rule 5.
             state.running.lock().expect("running").insert("b".to_string(), std::sync::Arc::default());

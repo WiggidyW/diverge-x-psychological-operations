@@ -1,9 +1,10 @@
 //! A post, a user, and a picture or a video, as the tool states them,
 //! read from what X answered.
 //!
-//! X answers a post with its author and its media beside it, in
-//! `includes`, each named by an id the post holds. Here they are put
-//! back together.
+//! X answers a post with its media beside it, in `includes`, where
+//! they were asked for, each named by a key the post holds. Here they
+//! are put back together. A post's author is not asked for, and is
+//! stated by its id: see [`calls`](super::calls).
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -26,10 +27,14 @@ pub struct Media {
 pub struct Post {
     /// Its id.
     pub id: String,
-    /// Its author's handle, without the `@`.
+    /// Its author's id, which the users of ids are read by.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_id: Option<String>,
+    /// Its author's handle, without the `@`: only where a psyop's
+    /// gather read its author, for a stage that shows it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author: Option<String>,
-    /// Its author's name.
+    /// Its author's name: only where its handle is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author_name: Option<String>,
     /// Its text, whole where it is longer than 280 characters.
@@ -52,7 +57,10 @@ pub struct Post {
     /// How many times it was seen.
     #[serde(default)]
     pub views: u64,
-    /// Its pictures and videos.
+    /// How many pictures and videos it has.
+    #[serde(default, skip_serializing_if = "nothing")]
+    pub media_count: u64,
+    /// Its pictures and videos, where they were asked for.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub media: Vec<Media>,
     /// The post it replies to, by id.
@@ -64,6 +72,12 @@ pub struct Post {
     /// The post it reposts, by id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reposted: Option<String>,
+}
+
+/// Whether a count is of nothing, and is not said.
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "serde gives a reference")]
+fn nothing(count: &u64) -> bool {
+    *count == 0
 }
 
 /// A user.
@@ -142,22 +156,21 @@ pub fn users(body: &Value) -> Vec<User> {
     items(body.get("data")).into_iter().filter_map(user).collect()
 }
 
-/// The posts X answered, as `data`, each with its author and its
-/// media from beside it.
+/// The posts X answered, as `data`, each with its media from beside
+/// it, where X gave them.
 pub fn posts(body: &Value) -> Vec<Post> {
-    let authors: Vec<User> = items(body.pointer("/includes/users")).into_iter().filter_map(user).collect();
     let beside = items(body.pointer("/includes/media"));
     items(body.get("data"))
         .into_iter()
         .filter_map(|post| {
-            let author = text(post, "author_id").and_then(|id| authors.iter().find(|author| author.id == id));
             let count = |name: &str| post.pointer(&format!("/public_metrics/{name}")).and_then(Value::as_u64).unwrap_or(0);
             let referenced = |how: &str| items(post.get("referenced_tweets")).into_iter().find(|other| other.get("type").and_then(Value::as_str) == Some(how)).and_then(|other| text(other, "id"));
             let keys = items(post.pointer("/attachments/media_keys"));
             Some(Post {
                 id: text(post, "id")?,
-                author: author.map(|author| author.handle.clone()),
-                author_name: author.and_then(|author| author.name.clone()),
+                author_id: text(post, "author_id"),
+                author: None,
+                author_name: None,
                 // A long post's whole text is beside its first 280 characters.
                 text: post.pointer("/note_tweet/text").and_then(Value::as_str).map(str::to_string).or_else(|| text(post, "text")).unwrap_or_default(),
                 created_at: text(post, "created_at").and_then(|at| DateTime::parse_from_rfc3339(&at).ok()).map(|at| at.with_timezone(&Utc)),
@@ -166,6 +179,7 @@ pub fn posts(body: &Value) -> Vec<Post> {
                 replies: count("reply_count"),
                 quotes: count("quote_count"),
                 views: count("impression_count"),
+                media_count: u64::try_from(keys.len()).unwrap_or(u64::MAX),
                 media: keys.into_iter().filter_map(|key| beside.iter().find(|media| media.get("media_key") == Some(key))).filter_map(|of| media(of)).collect(),
                 in_reply_to: referenced("replied_to"),
                 quoted: referenced("quoted"),
@@ -181,21 +195,24 @@ pub fn next(body: &Value) -> Option<String> {
 }
 
 /// What X answers, for a test: posts, each `(id, author id, text,
-/// likes)`, with their authors beside them, and `next` where there is
-/// a page after.
+/// likes)`, and `next` where there is a page after.
 #[cfg(test)]
 pub fn answered(posts: &[(&str, &str, &str, u64)], next: Option<&str>) -> Value {
     use serde_json::json;
     let data: Vec<Value> = posts.iter().map(|(id, author, text, likes)| json!({ "id": id, "author_id": author, "text": text, "created_at": "2027-01-15T07:00:00.000Z", "public_metrics": { "like_count": likes, "retweet_count": 1, "reply_count": 2, "quote_count": 3, "impression_count": 400 } })).collect();
-    let mut authors: Vec<&str> = posts.iter().map(|(_, author, _, _)| *author).collect();
-    authors.sort_unstable();
-    authors.dedup();
-    let users: Vec<Value> = authors.iter().map(|id| json!({ "id": id, "username": format!("user{id}"), "name": format!("User {id}"), "protected": false })).collect();
-    let mut body = json!({ "data": data, "includes": { "users": users }, "meta": { "result_count": posts.len() } });
+    let mut body = json!({ "data": data, "meta": { "result_count": posts.len() } });
     if let Some(next) = next {
         body["meta"]["next_token"] = json!(next);
     }
     body
+}
+
+/// What X answers, for a test: the users of `ids`, each named
+/// `user<id>`.
+#[cfg(test)]
+pub fn people(ids: &[&str]) -> Value {
+    use serde_json::json;
+    json!({ "data": ids.iter().map(|id| json!({ "id": id, "username": format!("user{id}"), "name": format!("User {id}") })).collect::<Vec<_>>() })
 }
 
 #[cfg(test)]
@@ -229,8 +246,8 @@ mod tests {
         assert_eq!(posts.len(), 1);
         assert_eq!(
             serde_json::to_value(&posts[0]).expect("JSON"),
-            json!({ "id": "1", "author": "bob", "author_name": "Bob", "text": "the whole long text", "created_at": "2027-01-15T08:00:00Z", "likes": 5, "reposts": 4, "replies": 3, "quotes": 2, "views": 1000,
-                "media": [{ "type": "photo", "url": "https://pbs.twimg.com/a.jpg" }, { "type": "video", "url": "https://video.twimg.com/small.mp4", "preview": "https://pbs.twimg.com/v.jpg" }, { "type": "animated_gif", "url": "https://video.twimg.com/g.mp4" }],
+            json!({ "id": "1", "author_id": "7", "text": "the whole long text", "created_at": "2027-01-15T08:00:00Z", "likes": 5, "reposts": 4, "replies": 3, "quotes": 2, "views": 1000,
+                "media_count": 4, "media": [{ "type": "photo", "url": "https://pbs.twimg.com/a.jpg" }, { "type": "video", "url": "https://video.twimg.com/small.mp4", "preview": "https://pbs.twimg.com/v.jpg" }, { "type": "animated_gif", "url": "https://video.twimg.com/g.mp4" }],
                 "in_reply_to": "90", "quoted": "91" })
         );
         // A post is read back as it was written.
@@ -241,10 +258,13 @@ mod tests {
     fn posts_and_users_are_read_as_one_or_many() {
         let body = answered(&[("1", "7", "one", 3), ("2", "8", "two", 0), ("3", "7", "three", 9)], Some("page-2"));
         let posts = posts(&body);
-        assert_eq!(posts.iter().map(|post| (post.id.as_str(), post.author.as_deref(), post.likes)).collect::<Vec<_>>(), [("1", Some("user7"), 3), ("2", Some("user8"), 0), ("3", Some("user7"), 9)]);
+        assert_eq!(posts.iter().map(|post| (post.id.as_str(), post.author_id.as_deref(), post.author.as_deref(), post.likes)).collect::<Vec<_>>(), [("1", Some("7"), None, 3), ("2", Some("8"), None, 0), ("3", Some("7"), None, 9)]);
         assert_eq!((next(&body), next(&answered(&[], None))), (Some("page-2".to_string()), None));
-        // A post whose author X left out is still a post.
-        assert_eq!(super::posts(&json!({ "data": [{ "id": "4", "text": "alone" }] }))[0].author, None);
+        // A post whose author X left out is still a post, and one asked without its media says how many it has.
+        assert_eq!(super::posts(&json!({ "data": [{ "id": "4", "text": "alone" }] }))[0].author_id, None);
+        let unasked = super::posts(&json!({ "data": [{ "id": "5", "text": "look", "attachments": { "media_keys": ["3_1", "3_2"] } }] }));
+        assert_eq!((unasked[0].media_count, unasked[0].media.len()), (2, 0));
+        assert_eq!(users(&people(&["7", "8"])).iter().map(|user| user.handle.as_str()).collect::<Vec<_>>(), ["user7", "user8"]);
         assert_eq!(super::posts(&json!({ "meta": { "result_count": 0 } })), Vec::new());
         let user = json!({ "id": "7", "username": "bob", "name": "Bob", "description": "Hi.", "profile_image_url": "https://pbs.twimg.com/p.jpg", "protected": true, "public_metrics": { "followers_count": 10, "following_count": 20 } });
         let one = users(&json!({ "data": user }));

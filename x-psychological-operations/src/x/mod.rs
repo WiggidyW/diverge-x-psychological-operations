@@ -10,8 +10,7 @@
 //!    cover is refused, and X is not asked. A read that is a part of
 //!    a call which holds for all its reads is covered by that hold.
 //! 3. **Then asked of X, charged, and kept.** What it cost is what X
-//!    charges for the posts and users it gave back, that X had not
-//!    charged the App for already that day.
+//!    gave back, each at its price: see [`cost`].
 
 pub mod calls;
 pub mod client;
@@ -31,7 +30,8 @@ use self::client::Failure;
 /// What a read gives back, which is what X charges for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
-    /// Posts, and their authors beside them.
+    /// Posts, and their pictures and videos beside them where those
+    /// were asked for.
     Posts,
     /// Users.
     Users,
@@ -46,7 +46,9 @@ pub struct Asked<'a> {
     pub path: String,
     /// What it gives back.
     pub kind: Kind,
-    /// Whether the answer depends on which account asks.
+    /// Whether the answer is kept for the account that asks alone:
+    /// one that depends on who asks, or may hold what only some may
+    /// see.
     pub own: bool,
     /// How old, in seconds, an answer from the cache may be.
     pub age: u64,
@@ -71,22 +73,23 @@ pub struct Got {
     pub cost: Mills,
 }
 
-/// The ids of the posts and of the users in what X answered a read of
-/// `kind`.
-pub fn given(body: &Value, kind: Kind) -> (Vec<String>, Vec<String>) {
-    let ids = |of: Option<&Value>| -> Vec<String> {
-        let id = |item: &Value| item.get("id").and_then(Value::as_str).map(str::to_string);
+/// What X charges for what it answered a read of `kind`: each post,
+/// each user, and each picture or video beside a post, at its price.
+/// A user beside a post is counted too, though none is asked for.
+pub fn cost(body: &Value, kind: Kind) -> Mills {
+    let count = |of: Option<&Value>| -> Mills {
         match of {
-            Some(Value::Array(items)) => items.iter().filter_map(id).collect(),
-            Some(item @ Value::Object(_)) => id(item).into_iter().collect(),
-            _ => Vec::new(),
+            Some(Value::Array(items)) => Mills::try_from(items.len()).unwrap_or(Mills::MAX),
+            Some(Value::Object(_)) => 1,
+            _ => 0,
         }
     };
-    let beside = ids(body.pointer("/includes/users"));
-    match kind {
-        Kind::Posts => (ids(body.get("data")), beside),
-        Kind::Users => (Vec::new(), ids(body.get("data")).into_iter().chain(beside).collect()),
-    }
+    let (given, beside, media) = (count(body.get("data")), count(body.pointer("/includes/users")), count(body.pointer("/includes/media")));
+    let each = match kind {
+        Kind::Posts => money::POST,
+        Kind::Users => money::USER,
+    };
+    given.saturating_mul(each).saturating_add(beside.saturating_mul(money::USER)).saturating_add(media.saturating_mul(money::MEDIA))
 }
 
 /// Make a read, at `now`: rules 1 to 3.
@@ -112,12 +115,29 @@ pub async fn read(state: &State, ready: &Ready, asked: &Asked<'_>, now: DateTime
     };
     // Rule 3.
     let body = state.x.get(&ready.account.access_token, &asked.path).await?;
-    let (posts, users) = given(&body, asked.kind);
-    let cost = money::charge(image, &ready.app.client_id, &posts, &users, now).await?;
+    let cost = cost(&body, asked.kind);
     hold.spend(instance, asked.call, cost, now).await?;
-    if cache::keepable(&body, asked.kind == Kind::Posts) {
+    if cache::keepable(&body) {
         cache::put(image, &key, &body, cache::BUDGET, now).await?;
-        money::forget(image, now).await?;
     }
     Ok(Got { body, cached: false, fetched: now, cost })
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_read_costs_what_x_gave_back() {
+        let posts = json!({ "data": [{ "id": "1" }, { "id": "2" }], "includes": { "media": [{ "media_key": "3_1" }, { "media_key": "3_2" }, { "media_key": "7_3" }] } });
+        assert_eq!(cost(&posts, Kind::Posts), 2 * money::POST + 3 * money::MEDIA);
+        assert_eq!(cost(&json!({ "data": { "id": "1" } }), Kind::Posts), money::POST);
+        assert_eq!(cost(&json!({ "data": [{ "id": "7" }, { "id": "8" }, { "id": "9" }] }), Kind::Users), 3 * money::USER);
+        // A user beside a post, which is not asked for, is counted where X gives one.
+        assert_eq!(cost(&json!({ "data": [{ "id": "1" }], "includes": { "users": [{ "id": "7" }] } }), Kind::Posts), money::POST + money::USER);
+        // Nothing given costs nothing.
+        assert_eq!((cost(&json!({ "meta": { "result_count": 0 } }), Kind::Posts), cost(&json!({ "errors": [{ "title": "Not Found Error" }] }), Kind::Users)), (0, 0));
+    }
 }

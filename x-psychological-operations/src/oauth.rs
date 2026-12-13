@@ -140,8 +140,7 @@ async fn read(state: &State, code: Option<&str>, said: Option<&str>, error: Opti
     // Whose they are. A read as any other, and paid for as one.
     let body = state.x.get(&tokens.access_token, &calls::me()).await.map_err(|failure| format!("X approved the app, and would not say for which account: {failure}"))?;
     let Some(me) = model::users(&body).into_iter().next() else { return Err("X approved the app, and did not say for which account".to_string()) };
-    let cost = money::charge(image, &app.client_id, &[], std::slice::from_ref(&me.id), now).await?;
-    money::spend(state.store.instance(&state.client).await?, "sign_in", cost, now).await?;
+    money::spend(state.store.instance(&state.client).await?, "sign_in", money::USER, now).await?;
     let handle = me.handle.clone();
     *state.signing.approved.lock().unwrap_or_else(PoisonError::into_inner) = Some(Approved { user_id: me.id, handle: me.handle, access_token: tokens.access_token, refresh_token: tokens.refresh_token, expires_at: now + TimeDelta::seconds(tokens.expires_in) });
     Ok(handle)

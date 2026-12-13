@@ -5,7 +5,8 @@
 //!
 //! 1. **Each source reads `max_posts` at most**, a page at a time, as
 //!    any read is made: from the cache where it can be, and otherwise
-//!    paid for.
+//!    paid for. The posts' pictures and videos are asked for where a
+//!    stage of the psyop shows them, and not otherwise.
 //! 2. **Gathering ends where the quota would not cover the next
 //!    page.** What was gathered by then is what there is, and why it
 //!    ended is said.
@@ -55,7 +56,7 @@ use crate::cache;
 use crate::credentials::Ready;
 use crate::money::Hold;
 use crate::psyops::{Filter, POSTS, Psyop, Sort, Source, SourceType};
-use crate::read::{self, Paging, Posts};
+use crate::read::{self, Batch, Paging, Posts};
 use crate::state::State;
 use crate::store::failed;
 use crate::x::client::Failure;
@@ -140,9 +141,31 @@ pub fn foreseen(filter: &Filter, noted: &Noted, now: DateTime<Utc>) -> bool {
     within(noted.likes, filter.min_likes, filter.max_likes) && within(noted.reposts, filter.min_reposts, filter.max_reposts) && within(noted.replies, filter.min_replies, filter.max_replies) && within(noted.views, filter.min_views, filter.max_views) && within(age, filter.min_age_seconds, filter.max_age_seconds)
 }
 
+/// What a gathering reads with.
+struct With<'a> {
+    state: &'a State,
+    ready: &'a Ready,
+    /// What the gather holds of the quota, for all its reads.
+    hold: &'a Hold,
+    /// Whether the posts' pictures and videos are asked for: where a
+    /// stage of the psyop shows them.
+    media: bool,
+    now: DateTime<Utc>,
+}
+
+/// What a gathering has come to.
+#[derive(Default)]
+struct Tally {
+    /// What its reads cost.
+    cost: Mills,
+    /// Why it ended early, where it did: rule 2.
+    stopped: Option<String>,
+}
+
 /// What the For You source gives: rules 8 to 10, and rules 2 to 5 as
 /// of any source.
-async fn for_you(state: &State, ready: &Ready, source: &Source, hold: &Hold, cost: &mut Mills, stopped: &mut Option<String>, now: DateTime<Utc>) -> Result<Vec<Post>, Failure> {
+async fn for_you(with: &With<'_>, source: &Source, tally: &mut Tally) -> Result<Vec<Post>, Failure> {
+    let With { state, ready, hold, media, now } = *with;
     let instance = state.store.instance(&state.client).await?;
     let most = usize::try_from(source.max_posts.unwrap_or(POSTS)).unwrap_or(usize::MAX);
     let rows = sqlx::query("select post_id, likes, reposts, replies, views, posted from for_you order by seen desc, post_id desc").fetch_all(instance).await.map_err(failed)?;
@@ -166,15 +189,15 @@ async fn for_you(state: &State, ready: &Ready, source: &Source, hold: &Hold, cos
         // What is no post's id is taken, and asked of nobody.
         let ids: Vec<&str> = taken.iter().map(String::as_str).filter(|id| read::post_id(id).is_ok()).collect();
         if !ids.is_empty() {
-            let (posts, got) = match patient(|| read::batch(state, ready, "run_psyop_gather", &ids, cache::USUAL, Some(hold), now)).await {
+            let (posts, got) = match patient(|| read::batch(state, ready, "run_psyop_gather", Batch { ids: &ids, media, age: cache::USUAL, hold: Some(hold) }, now)).await {
                 Ok(batch) => batch,
                 Err(Failure::Quota(why)) => {
-                    *stopped = Some(why);
+                    tally.stopped = Some(why);
                     break;
                 }
                 Err(other) => return Err(other),
             };
-            *cost += got.cost;
+            tally.cost += got.cost;
             kept.extend(posts.into_iter().filter(|post| source.filter.as_ref().is_none_or(|filter| passes(filter, post, now))));
         }
         // Taken once: a post X no longer has is not asked for again.
@@ -185,30 +208,31 @@ async fn for_you(state: &State, ready: &Ready, source: &Source, hold: &Hold, cos
 
 /// What one source gives: rules 1 to 5. `stopped` is set where the
 /// quota ended it.
-async fn source(state: &State, ready: &Ready, source: &Source, hold: &Hold, cost: &mut Mills, stopped: &mut Option<String>, now: DateTime<Utc>) -> Result<Vec<Post>, Failure> {
+async fn source(with: &With<'_>, source: &Source, tally: &mut Tally) -> Result<Vec<Post>, Failure> {
+    let With { state, ready, hold, media, now } = *with;
     let list = match source.r#type {
         SourceType::Search => Posts::Search(source.query.as_deref().unwrap_or_default()),
         SourceType::Timeline => Posts::Timeline,
         SourceType::Mentions => Posts::Mentions,
-        SourceType::ForYou => return for_you(state, ready, source, hold, cost, stopped, now).await,
+        SourceType::ForYou => return for_you(with, source, tally).await,
     };
     let most = usize::try_from(source.max_posts.unwrap_or(POSTS)).unwrap_or(usize::MAX);
     let (mut read, mut kept, mut after) = (0, Vec::new(), None::<String>);
     while read < most {
         // No fewer than X gives a page of, and no more than a page holds.
         let count = u64::try_from(most - read).unwrap_or(read::MOST).clamp(list.least(), read::MOST);
-        let page = patient(|| read::page(state, ready, "run_psyop_gather", list, Paging { count, after: after.as_deref(), age: cache::USUAL, hold: Some(hold) }, now)).await;
+        let page = patient(|| read::page(state, ready, "run_psyop_gather", list, Paging { count, after: after.as_deref(), media, age: cache::USUAL, hold: Some(hold) }, now)).await;
         let (posts, next, got) = match page {
             Ok(page) => page,
             // Rule 2.
             Err(Failure::Quota(why)) => {
-                *stopped = Some(why);
+                tally.stopped = Some(why);
                 break;
             }
             // Rule 4.
             Err(other) => return Err(other),
         };
-        *cost += got.cost;
+        tally.cost += got.cost;
         let given = posts.len();
         read += given;
         // Rule 5.
@@ -236,13 +260,14 @@ pub async fn gather(state: &State, ready: &Ready, name: &str, psyop: &Psyop, hol
     // Rule 6: the sources by priority, those of none last, and as given within one.
     let mut order: Vec<&Source> = psyop.sources.iter().collect();
     order.sort_by_key(|source| source.priority.map_or((1, 0), |priority| (0, priority)));
-    let (mut cost, mut stopped, mut posts) = (0, None, Vec::new());
+    let with = With { state, ready, hold, media: psyop.media(), now };
+    let (mut tally, mut posts) = (Tally::default(), Vec::new());
     let mut index = 0;
-    while index < order.len() && stopped.is_none() {
+    while index < order.len() && tally.stopped.is_none() {
         let priority = order[index].priority;
         let mut bucket = Vec::new();
-        while index < order.len() && order[index].priority == priority && stopped.is_none() {
-            bucket.extend(source(state, ready, order[index], hold, &mut cost, &mut stopped, now).await?);
+        while index < order.len() && order[index].priority == priority && tally.stopped.is_none() {
+            bucket.extend(source(&with, order[index], &mut tally).await?);
             index += 1;
         }
         sorted(&mut bucket, psyop.sort);
@@ -253,7 +278,7 @@ pub async fn gather(state: &State, ready: &Ready, name: &str, psyop: &Psyop, hol
     let before = delivered(instance, name, &posts).await?;
     let mut seen = HashSet::new();
     posts.retain(|post| !before.contains(&post.id) && seen.insert(post.id.clone()));
-    Ok(Gathered { posts, cost, stopped })
+    Ok(Gathered { posts, cost: tally.cost, stopped: tally.stopped })
 }
 
 #[cfg(test)]
@@ -328,9 +353,9 @@ mod tests {
             let gathered = gather(&state, &ready, "eth", &it, &held(&state, &it, at(0)).await, at(0)).await.expect("gathered");
             // Rules 5 to 7: the search's by likes, without the one filtered out and the one delivered; then the mention that is new.
             assert_eq!(gathered.posts.iter().map(|post| post.id.as_str()).collect::<Vec<_>>(), ["3", "1", "5"]);
-            // Five posts at 0.005, and authors 7, 8 and 9 at 0.010.
-            assert_eq!((gathered.cost, gathered.stopped.clone()), (55, None));
-            assert_eq!(fake.calls(), [format!("GET {}", calls::search("eth", 12, None)), format!("GET {}", calls::search("eth", 10, Some("page-2"))), format!("GET {}", calls::mentions("100", 5, None))]);
+            // The six posts X gave, at 0.005, the one it gave twice among them: nothing is counted as free.
+            assert_eq!((gathered.cost, gathered.stopped.clone()), (30, None));
+            assert_eq!(fake.calls(), [format!("GET {}", calls::search("eth", 12, None, false)), format!("GET {}", calls::search("eth", 10, Some("page-2"), false)), format!("GET {}", calls::mentions("100", 5, None, false))]);
             // Rule 1: again inside 15 minutes, it is all from the cache.
             let again = gather(&state, &ready, "eth", &it, &held(&state, &it, at(60)).await, at(60)).await.expect("gathered");
             assert_eq!((again.posts.len(), again.cost, fake.count()), (3, 0, 3));
@@ -355,8 +380,8 @@ mod tests {
             fake.answer(200, answered(&[("33", "8", "b", 0), ("34", "7", "a", 4)], None));
             let gathered = gather(&state, &ready, "fy", &it, &held(&state, &it, at(10)).await, at(10)).await.expect("gathered");
             // The newest three are taken, the one that is no id among them, and the filter kept one.
-            assert_eq!((gathered.posts.iter().map(|post| post.id.as_str()).collect::<Vec<_>>(), gathered.cost), (vec!["34"], 30));
-            assert_eq!(fake.calls(), [format!("GET {}", calls::posts(&["34", "33"]))]);
+            assert_eq!((gathered.posts.iter().map(|post| post.id.as_str()).collect::<Vec<_>>(), gathered.cost), (vec!["34"], 10));
+            assert_eq!(fake.calls(), [format!("GET {}", calls::posts(&["34", "33"], false))]);
             // Rule 9: what was taken is cleared, whatever came of it, and so is what was not.
             assert_eq!(scrolled(instance).await, Ok(0));
             // What is scrolled past afterwards is the next run's.
@@ -365,10 +390,10 @@ mod tests {
             let next = gather(&state, &ready, "fy", &it, &held(&state, &it, at(40)).await, at(40)).await.expect("gathered");
             assert_eq!((next.posts.iter().map(|post| post.id.as_str()).collect::<Vec<_>>(), scrolled(instance).await), (vec!["41"], Ok(0)));
             // A gather pays from what it holds, and from nothing else: a batch of three could
-            // cost 0.045, and one that holds less ends there, though the quota would cover it.
+            // cost 0.015, and one that holds less ends there, though the quota would cover it.
             sqlx::query("insert into for_you (post_id, seen) values ('51', $1), ('52', $1), ('53', $1), ('54', $1)").bind(at(50)).execute(instance).await.expect("scrolled");
-            let ended = gather(&state, &ready, "fy", &it, &short(&state, 40, at(60)).await, at(60)).await.expect("gathered");
-            assert!(ended.posts.is_empty() && ended.stopped.expect("why").contains("0.04 is left of what the call held"));
+            let ended = gather(&state, &ready, "fy", &it, &short(&state, 10, at(60)).await, at(60)).await.expect("gathered");
+            assert!(ended.posts.is_empty() && ended.stopped.expect("why").contains("0.01 is left of what the call held"));
             assert_eq!((scrolled(instance).await, fake.count(), state.holds.held()), (Ok(3), 2, 0));
         });
     }
@@ -395,9 +420,9 @@ mod tests {
             // X is asked for two posts, and for none that what was noted ruled out.
             fake.answer(200, answered(&[("74", "7", "a", 12), ("73", "8", "b", 3)], None));
             let gathered = gather(&state, &ready, "fy", &it, &held(&state, &it, at(10)).await, at(10)).await.expect("gathered");
-            assert_eq!(fake.calls(), [format!("GET {}", calls::posts(&["74", "73"]))]);
-            // Two posts and two authors were paid for, and the filter was applied again to what X said.
-            assert_eq!((gathered.posts.iter().map(|post| post.id.as_str()).collect::<Vec<_>>(), gathered.cost, scrolled(instance).await), (vec!["74"], 30, Ok(0)));
+            assert_eq!(fake.calls(), [format!("GET {}", calls::posts(&["74", "73"], false))]);
+            // Two posts were paid for, and the filter was applied again to what X said.
+            assert_eq!((gathered.posts.iter().map(|post| post.id.as_str()).collect::<Vec<_>>(), gathered.cost, scrolled(instance).await), (vec!["74"], 10, Ok(0)));
         });
     }
 
@@ -412,10 +437,10 @@ mod tests {
             fake.answer(200, answered(&[("1", "7", "a", 5)], None));
             let waited = gather(&state, &ready, "p", &psyop(json!({ "sources": [{ "type": "timeline", "max_posts": 60 }] })), &held(&state, &psyop(json!({ "sources": [{ "type": "timeline", "max_posts": 60 }] })), at(0)).await, at(0)).await.expect("gathered");
             assert_eq!((waited.posts.len(), fake.count()), (1, 2));
-            // Rule 2: it holds 0.95. A page of 60 could cost 0.90; one of 100 could cost 1.50.
+            // Rule 2: it holds 0.35. A page of 60 could cost 0.30; one of 100 could cost 0.50.
             fake.answer(200, answered(&[("2", "7", "b", 5)], None));
             let it = psyop(json!({ "sources": [{ "type": "search", "query": "a", "max_posts": 60, "priority": 1 }, { "type": "search", "query": "b", "max_posts": 100, "priority": 2 }, { "type": "mentions" }] }));
-            let stopped = gather(&state, &ready, "p", &it, &short(&state, 950, at(0)).await, at(0)).await.expect("gathered");
+            let stopped = gather(&state, &ready, "p", &it, &short(&state, 350, at(0)).await, at(0)).await.expect("gathered");
             assert_eq!(stopped.posts.iter().map(|post| post.id.as_str()).collect::<Vec<_>>(), ["2"]);
             assert!(stopped.stopped.expect("why").contains("the quota does not cover this"));
             // The mentions were not asked for after it.

@@ -10,12 +10,16 @@
 //!    path and its query. Every call of one endpoint asks the same
 //!    fields, so whoever asks shares the entry.
 //! 2. **An answer that depends on who asks is kept for that account
-//!    alone.** The account's id is then part of the key.
+//!    alone.** The account's id is then part of the key. So is one
+//!    that may hold what only some accounts may see: a post read by
+//!    its id, which may be a protected account's, and the list of
+//!    whom a protected account follows or is followed by. A post is
+//!    read without its author, so nothing says which it is. A search
+//!    gives only what everyone may see, and is everyone's.
 //! 3. **An entry is served only while it is young enough for the
 //!    call**, and never past [`LONGEST`].
-//! 4. **Not kept:** an answer with nothing in it, an answer over
-//!    [`ENTRY`] bytes, and an answer that holds a post of a protected
-//!    account, which only that account's followers may see.
+//! 4. **Not kept:** an answer with nothing in it, and an answer over
+//!    [`ENTRY`] bytes.
 //! 5. **The cache is cleaned when it is written to**, which is the
 //!    only time it grows: every entry older than [`LONGEST`] is
 //!    deleted, and then the oldest, until the answers kept are
@@ -60,22 +64,13 @@ pub fn key(path: &str, account: Option<&str>) -> Vec<u8> {
     hash.finalize().to_vec()
 }
 
-/// Whether a user X gave says it is protected.
-fn protected(user: &Value) -> bool {
-    user.get("protected").and_then(Value::as_bool) == Some(true)
-}
-
 /// Whether what X answered is kept: rule 4, save for its size.
-/// `posts` says the answer is of posts, whose authors come beside
-/// them.
-pub fn keepable(body: &Value, posts: bool) -> bool {
-    let nothing = match body.get("data") {
-        None | Some(Value::Null) => true,
-        Some(Value::Array(items)) => items.is_empty(),
-        Some(_) => false,
-    };
-    let hidden = posts && body.pointer("/includes/users").and_then(Value::as_array).is_some_and(|users| users.iter().any(protected));
-    !nothing && !hidden
+pub fn keepable(body: &Value) -> bool {
+    match body.get("data") {
+        None | Some(Value::Null) => false,
+        Some(Value::Array(items)) => !items.is_empty(),
+        Some(_) => true,
+    }
 }
 
 /// What is kept under `key`, and when it was fetched, where it is no
@@ -138,17 +133,13 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_answer_and_a_protected_post_are_not_kept() {
-        let author = |protected: bool| json!({ "users": [{ "id": "7", "username": "bob", "protected": protected }] });
-        assert!(keepable(&json!({ "data": { "id": "1" }, "includes": author(false) }), true));
-        assert!(keepable(&json!({ "data": [{ "id": "1" }] }), true));
+    fn an_empty_answer_is_not_kept() {
+        assert!(keepable(&json!({ "data": { "id": "1" } })));
+        assert!(keepable(&json!({ "data": [{ "id": "1" }] })));
         // Rule 4.
-        assert!(!keepable(&json!({ "data": [{ "id": "1" }], "includes": author(true) }), true));
-        assert!(!keepable(&json!({ "data": [], "meta": { "result_count": 0 } }), true));
-        assert!(!keepable(&json!({ "meta": { "result_count": 0 } }), true));
-        assert!(!keepable(&json!({ "errors": [{ "title": "Not Found Error" }] }), false));
-        // A protected user is still a user anyone may read of.
-        assert!(keepable(&json!({ "data": { "id": "7", "protected": true } }), false));
+        assert!(!keepable(&json!({ "data": [], "meta": { "result_count": 0 } })));
+        assert!(!keepable(&json!({ "meta": { "result_count": 0 } })));
+        assert!(!keepable(&json!({ "errors": [{ "title": "Not Found Error" }] })));
     }
 
     #[test]

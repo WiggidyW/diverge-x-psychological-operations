@@ -8,14 +8,14 @@
 //!
 //! 1. **Money is counted in [`Mills`]**, thousandths of a US dollar,
 //!    and said in dollars.
-//! 2. **A read is charged for each post and each user X gave back.**
-//!    A post's author comes beside it and is counted as a user: X's
-//!    page does not say whether it charges for one, and counting it
-//!    means the tool never spends more than it says.
-//! 3. **X charges an App for one post or user once in a UTC day.** So
-//!    the image's database keeps which it charged an App for on the
-//!    current day, and one that is there costs nothing again, to any
-//!    tool of the image.
+//! 2. **A read costs what it gave back**: each post, each user, and
+//!    each picture or video beside a post, at its price. X's page
+//!    does not say that it charges for what comes beside a post, and
+//!    counting it means the tool never spends more than it says.
+//! 3. **Nothing is counted as free.** X says it charges an App for
+//!    one post or user once in a UTC day, and calls that no promise;
+//!    whatever else calls X with the App is not seen here either. So
+//!    the tool counts every one it is given, each time.
 //! 4. **A write is charged its price once**, when X takes it.
 //! 5. **What is spent is kept for 24 hours**, each with when and by
 //!    which call, in the instance's database. The quota is over the
@@ -42,6 +42,10 @@ use crate::x::client::Failure;
 pub const POST: Mills = 5;
 /// X's "User: Read" and "Following/Followers: Read", for each user.
 pub const USER: Mills = 10;
+/// What a picture or a video beside a post is counted at: rule 2.
+pub const MEDIA: Mills = 5;
+/// How many pictures and videos a post has at most.
+pub const MEDIA_OF_A_POST: Mills = 4;
 /// X's "Post: Create".
 pub const CREATE: Mills = 15;
 /// X's "Post: Create (with URL)".
@@ -181,31 +185,16 @@ pub async fn spend(instance: &PgPool, call: &str, mills: Mills, now: DateTime<Ut
     Ok(())
 }
 
-/// What X charges `app` for giving back `posts` and `users` at `now`,
-/// which are then kept as charged for the day: rules 2 and 3.
-pub async fn charge(image: &PgPool, app: &str, posts: &[String], users: &[String], now: DateTime<Utc>) -> Result<Mills, String> {
-    let (mut kinds, mut ids) = (Vec::with_capacity(posts.len() + users.len()), Vec::with_capacity(posts.len() + users.len()));
-    for (kind, of) in [("post", posts), ("user", users)] {
-        for id in of {
-            kinds.push(kind.to_string());
-            ids.push(id.clone());
-        }
-    }
-    if ids.is_empty() {
-        return Ok(0);
-    }
-    let rows = sqlx::query("insert into x_charged (app, day, kind, id) select distinct $1, $2, kind, id from unnest($3::text[], $4::text[]) as given (kind, id) on conflict do nothing returning kind").bind(app).bind(now.date_naive()).bind(&kinds).bind(&ids).fetch_all(image).await.map_err(failed)?;
-    let mut mills = 0;
-    for row in rows {
-        mills += if row.try_get::<String, _>("kind").map_err(failed)? == "post" { POST } else { USER };
-    }
-    Ok(mills)
+/// The most a read of `posts` posts could cost, with their `media` or
+/// without: rule 2.
+pub fn of_posts(posts: u64, media: bool) -> Mills {
+    let each = if media { POST + MEDIA_OF_A_POST * MEDIA } else { POST };
+    Mills::try_from(posts).unwrap_or(Mills::MAX).saturating_mul(each)
 }
 
-/// Forget what X charged for on any day before `now`'s: rule 3.
-pub async fn forget(image: &PgPool, now: DateTime<Utc>) -> Result<(), String> {
-    sqlx::query("delete from x_charged where day < $1").bind(now.date_naive()).execute(image).await.map_err(failed)?;
-    Ok(())
+/// The most a read of `users` users could cost.
+pub fn of_users(users: u64) -> Mills {
+    Mills::try_from(users).unwrap_or(Mills::MAX).saturating_mul(USER)
 }
 
 #[cfg(test)]
@@ -213,35 +202,16 @@ mod tests {
     use super::*;
     use crate::state::{at, block_on, faked};
 
-    fn ids(of: &[&str]) -> Vec<String> {
-        of.iter().map(ToString::to_string).collect()
-    }
-
     #[test]
     fn an_amount_is_said_in_dollars() {
         assert_eq!((usd(5), usd(2500), usd(0), usd(215)), (0.005, 2.5, 0.0, 0.215));
     }
 
     #[test]
-    fn x_charges_for_a_post_or_a_user_once_in_a_utc_day() {
-        block_on(async {
-            let Some((state, _fake)) = faked("charge").await else { return };
-            let image = state.store.image(&state.client).await.expect("the database");
-            // `at(0)` is 08:00 UTC, so `at(57_599)` is the day's last second.
-            assert_eq!(charge(image, "app-1", &ids(&["1", "2", "2"]), &ids(&["7"]), at(0)).await, Ok(POST + POST + USER));
-            // Rule 3: again that day, nothing, and only the new one is charged.
-            assert_eq!(charge(image, "app-1", &ids(&["1", "3"]), &ids(&["7"]), at(57_599)).await, Ok(POST));
-            // A post and a user of one id are two things, and another App's bill is its own.
-            assert_eq!(charge(image, "app-1", &[], &ids(&["1"]), at(0)).await, Ok(USER));
-            assert_eq!(charge(image, "app-2", &ids(&["1"]), &[], at(0)).await, Ok(POST));
-            // The next UTC day, again.
-            assert_eq!(charge(image, "app-1", &ids(&["1"]), &ids(&["7"]), at(57_600)).await, Ok(POST + USER));
-            assert_eq!(charge(image, "app-1", &[], &[], at(0)).await, Ok(0));
-            // What was charged on an earlier day is forgotten.
-            forget(image, at(57_600)).await.expect("forgotten");
-            let kept: i64 = sqlx::query("select count(*) as kept from x_charged").fetch_one(image).await.expect("counted").try_get("kept").expect("a number");
-            assert_eq!(kept, 2);
-        });
+    fn a_read_could_cost_what_it_asks_for_at_its_price() {
+        assert_eq!((of_posts(1, false), of_posts(100, false), of_posts(1, true), of_posts(20, true)), (5, 500, 25, 500));
+        assert_eq!((of_users(1), of_users(100), of_users(0)), (10, 1000, 0));
+        assert_eq!((of_posts(u64::MAX, true), of_users(u64::MAX)), (Mills::MAX, Mills::MAX));
     }
 
     #[test]
