@@ -26,6 +26,8 @@ structured decision, and put what passes in the agent's queue.
 - **A reply or a quote X's API refuses is posted by a person**: it
   waits in the write queue, and 5 minutes after the last one joined,
   people are asked to post what waits, in the frontend.
+- **A stage asks several agents at once**, each a `score` or a `rank`
+  with a weight, and keeps posts by what they say together.
 - **A psyop's run is stepped through**: a gather, then each stage in
   turn, the last of which delivers. A psyop that reads the For You
   feed asks a person to scroll it in the frontend and save posts.

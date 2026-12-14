@@ -990,10 +990,17 @@ and waits for them.
   ],
   "sort": "newest",
   "stages": [
-    { "type": "score", "agent": { "template": "aa11…", "index": 0 }, "instructions": "How much does this post invite a thoughtful reply about protocol design?",
-      "levels": ["Not at all", "A little", "Clearly", "Strongly"], "output_threshold": 0.5 },
-    { "type": "rank", "agent": { "template": "aa11…", "index": 0 }, "instructions": "Which of these posts is most worth replying to today?",
-      "pool": 10, "rounds": 3, "output_top": { "type": "fixed", "value": 5 } }
+    { "structured_decisions": [
+        { "type": "score", "weight": 2, "agent": { "template": "aa11…", "index": 0 },
+          "instructions": "How much does this post invite a thoughtful reply about protocol design?",
+          "levels": ["Not at all", "A little", "Clearly", "Strongly"], "metrics": true },
+        { "type": "rank", "weight": 1, "agent": { "template": "bb22…", "index": 0 },
+          "instructions": "Which of these posts is most on the subject of protocol design?" }
+      ], "output_threshold": 0.5 },
+    { "structured_decisions": [
+        { "type": "rank", "weight": 1, "agent": { "template": "aa11…", "index": 0 },
+          "instructions": "Which of these posts is most worth replying to today?", "pool": 10, "rounds": 3 }
+      ], "output_top": { "type": "fixed", "value": 5 } }
   ],
   "message": "Worth a reply."
 } }
@@ -1032,34 +1039,51 @@ A stage scores every post it is given, from 0 to 1, and keeps those
 that pass. A psyop has 255 at most, and with none, everything it gathers
 passes.
 
-| `type` | asks its agent | a post's score |
+A stage is two things: its **structured decisions**, which score the
+posts, and what it keeps of them.
+
+| Member of a stage | What it is |
+|---|---|
+| `structured_decisions` | who is asked, and what: 255 at most. With none, nobody is asked |
+| `output_threshold` | keeps the posts at or above a score, from 0 to 1 |
+| `output_top` | then keeps the best few: `{"type": "fixed", "value": 5}`, or `{"type": "fraction", "value": 0.2}`, which rounds up |
+
+A structured decision asks one agent one thing of the stage's posts.
+
+| `type` | asks its agent | scores a post |
 |---|---|---|
-| `bare` | nothing | 1 |
 | `score` | of each post, which of `levels` it is | 0 at the first level, 1 at the last |
-| `rank` | of each pool of posts, which one | how it was chosen among its pools |
+| `rank` | of each pool of posts, which one | by how it was chosen among its pools |
+
+| Member of a structured decision | Required | What it is |
+|---|---|---|
+| `type` | yes | `score` or `rank` |
+| `weight` | yes | how much it counts beside the stage's others: more than 0 |
+| `agent` | yes | whom it asks |
+| `instructions` | yes | what the agent is asked |
+| `levels` | for `score` | 2 to 20, from the least to the most |
+| `batch` | no | `score`: how many posts one decision asks of, 20 where absent, 50 at most |
+| `pool`, `rounds` | no | `rank`: how many posts are chosen among at once, 10 where absent, and how many rounds, 3 where absent |
+| `post_id`, `author`, `metrics`, `images` | no | what the agent is shown of a post: each `false` where absent |
 
 - **`agent`** is one `list_structured_decision_agents` answers, named
   as it is there: `{"template": …, "index": …}`, and where it is on
   another daemon, with its `relay`, as `{"template": …, "index": …,
-  "relay": ["3xK9qT0aB2c"]}`. A stage that names another is refused
-  when the psyop is set.
+  "relay": ["3xK9qT0aB2c"]}`. A psyop that names another is refused
+  when it is set.
 - **An agent is never named by its name.** The list states the name
   where an agent has one, for reading.
-- **A stage asks with a structured decision**: the daemon's own,
-  which an agent answers with numbers. The agent's image must answer
-  them. Objective-Superintelligence and Python-Agent do; the model
-  loops `cc`, `codex`, `openrouter`, `lone` and `hermes` do not.
-- **`score`** takes `levels`, 2 to 20, from the least to the most, and
-  `batch`, how many posts one decision asks of: 20 where absent.
-- **`rank`** takes `pool`, how many posts are chosen among at once, 10
-  where absent, and `rounds`, 3 where absent. With no more posts than
-  a pool holds, a post's score is the probability it was given. With
-  more, the first round pools the posts as they came, and each later
-  one sorts them by their score so far and pools neighbours; a post's
-  score is the mean of its rounds.
-- **`post_id`**, **`author`**, **`metrics`** and **`images`**, each
-  `true` or `false` and `false` where absent, are what the agent is
-  shown of a post beside its text.
+- **It is the daemon's own structured decision**, which an agent
+  answers with numbers. The agent's image must answer them.
+  Objective-Superintelligence and Python-Agent do; the model loops
+  `cc`, `codex`, `openrouter`, `lone` and `hermes` do not.
+- **A `rank`** of no more posts than a pool holds scores a post the
+  probability it was given. With more, the first round pools the
+  posts as they came, and each later one sorts them by their score so
+  far and pools neighbours; a post's score is the mean of its rounds.
+- **What the agent is shown** of a post beside its text is the
+  structured decision's own: two of one stage may show different
+  things.
 
   | Member | The agent is shown | At X, a post |
   |---|---|---|
@@ -1071,14 +1095,64 @@ passes.
 - **`post_id` is for an agent that can read a post from its id or its
   address.** The agent's answer names a post by its id either way.
 - **`author` and `images` are paid for in the gather**, for every
-  post, where any stage of the psyop has them: the gather then reads
-  the authors of the posts it kept, each once, and asks X for each
-  post's pictures and videos. A psyop none of whose stages has them
-  reads neither. A video is shown as its still, and not as a video.
-- **`output_threshold`** keeps posts at or above a score, and
-  **`output_top`** then keeps the best few:
-  `{"type": "fixed", "value": 5}`, or `{"type": "fraction", "value":
-  0.2}`, which rounds up.
+  post, where any structured decision of the psyop has them: the
+  gather then reads the authors of the posts it kept, each once, and
+  asks X for each post's pictures and videos. A psyop none of whose
+  structured decisions has them reads neither. A video is shown as
+  its still, and not as a video.
+
+#### How a stage's structured decisions are weighed
+
+1. **Each scores every post**, as its `type` says.
+2. **Its scores are made shares**: each divided by their total, so
+   that they add up to 1 over the posts. A `score` and a `rank` are
+   then alike, however many pools the `rank` had. Where the total is
+   nothing, every post has an equal share.
+3. **A post's shares are weighed**: the mean of them, each by its
+   structured decision's `weight`. Only the proportions between
+   weights count: 2 and 1 are as 4 and 2.
+4. **The result is set against the best post**, which is 1. So
+   `output_threshold` is of the best: 0.5 keeps the posts at least
+   half as good as the stage's best, however many posts there are.
+
+- **Shares keep proportions.** A post scored twice another has twice
+  its share. Scores that barely differ stay nearly alike: nothing is
+  stretched.
+- **A structured decision that scores every post alike says nothing
+  of their order**, whatever its weight.
+- **One that sets a post far above the rest counts for more** than
+  one of the same weight that spreads its scores evenly.
+- **The posts go on best first**, and as they came where two are the
+  same.
+
+#### Who is asked when
+
+- **Agents that differ are asked at once.**
+- **One agent is asked its structured decisions one after another,
+  in the order they are written**: the first is answered whole, every
+  batch or round of it, before the second begins.
+- **A stage waits for every agent it asks**, however long that takes.
+
+#### What fails
+
+- **A structured decision that fails is left out**, and the others
+  decide: their weights make up the whole. The stage's answer states
+  `failed`, each with which `structured_decision` of the stage it
+  was, the first being 1, and `why`. The run's `last_outcome` keeps
+  them, each with its `stage`.
+- **Where every one fails, the stage fails**, with each one's reason.
+  Nothing has changed: it is still the next step, and may be run
+  again.
+
+#### A stage that asks nobody
+
+A stage with no `structured_decisions` scores every post 1, and keeps
+the order the gather gave. Its `output_top` then keeps the first few:
+with `sort` set to `likes`, the most liked.
+
+```json
+{ "output_top": { "type": "fixed", "value": 5 } }
+```
 
 ### What a run can cost
 
@@ -1091,8 +1165,8 @@ one run of the psyop can cost at X, in US dollars.
   | What | For each of | At |
   |---|---|---|
   | its posts | `max_posts`, and X's smallest page past it | 0.005 |
-  | their pictures and videos, where a stage has `images` | the same posts | 0.020 |
-  | their authors, where a stage has `author` | `max_posts` | 0.010 |
+  | their pictures and videos, where a structured decision has `images` | the same posts | 0.020 |
+  | their authors, where a structured decision has `author` | `max_posts` | 0.010 |
 
 - **A search may read 9 posts past its `max_posts`, and mentions 4**,
   since X gives a page of no fewer than 10 and 5.
@@ -1131,7 +1205,9 @@ A run is the agent's to step through, with three tools.
   and nothing of the run is kept. A psyop with no stage delivers at
   its gather.
 - **A stage that fails changes nothing**: it is still the next step,
-  and may be run again.
+  and may be run again. A stage fails where every one of its
+  structured decisions does; one that fails beside others that answer
+  is left out, and the stage says so.
 - **`run_psyop_cancel` scraps a run**: what it gathered, what a
   person saved for it, and a step of it in progress, which is
   stopped. Nothing is queued, and what gathering cost is not given

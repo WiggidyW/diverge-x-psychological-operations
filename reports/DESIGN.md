@@ -174,14 +174,17 @@ tool, and it delivers to that agent.
   ],
   "sort": "newest",
   "stages": [
-    { "type": "score", "agent": { "template": "aa11…", "index": 0 },
-      "instructions": "How much does this post invite a thoughtful reply about protocol design?",
-      "levels": ["Not at all", "A little", "Clearly", "Strongly"],
-      "output_threshold": 0.5 },
-    { "type": "rank", "agent": { "template": "aa11…", "index": 0 },
-      "instructions": "Which of these posts is most worth replying to today?",
-      "pool": 10, "rounds": 3,
-      "output_top": { "type": "fixed", "value": 5 } }
+    { "structured_decisions": [
+        { "type": "score", "weight": 2, "agent": { "template": "aa11…", "index": 0 },
+          "instructions": "How much does this post invite a thoughtful reply about protocol design?",
+          "levels": ["Not at all", "A little", "Clearly", "Strongly"] },
+        { "type": "rank", "weight": 1, "agent": { "template": "bb22…", "index": 0 },
+          "instructions": "Which of these posts is most on the subject of protocol design?" }
+      ], "output_threshold": 0.5 },
+    { "structured_decisions": [
+        { "type": "rank", "weight": 1, "agent": { "template": "aa11…", "index": 0 },
+          "instructions": "Which of these posts is most worth replying to today?", "pool": 10, "rounds": 3 }
+      ], "output_top": { "type": "fixed", "value": 5 } }
   ],
   "message": "Worth a reply."
 }
@@ -283,14 +286,39 @@ in a browser, signed in.
 ## 6. A ranking
 
 A stage scores every post it is given, from 0 to 1, keeps those that
-pass, and hands them to the next stage. A stage with an `agent` asks
-that agent, with a structured decision.
+pass, and hands them to the next stage.
 
-| Stage | Asks the agent | A post's score |
+A stage is its **structured decisions**, and what it keeps. Each
+structured decision asks one agent one thing of the stage's posts, and
+has a weight. A stage with none asks nobody: every post is 1, in the
+order the gather gave.
+
+| A structured decision | Asks the agent | Scores a post |
 |---|---|---|
-| `bare` | nothing | 1 |
 | `score` | of each post, which of `levels` it is | where the answer falls among the levels: 0 at the first, 1 at the last |
 | `rank` | of each pool of posts, which one | its share of its pool's choice, over the rounds |
+
+### Several at once, and their weights
+
+A `score` gives a post a number from 0 to 1 against its levels. A
+`rank` gives it its share of a pool. The two are not alike as they
+come, so each is made relative before they are weighed.
+
+- **Each structured decision's scores are made shares**: divided by
+  their total, so that they add up to 1 over the posts, whatever was
+  asked and however many pools there were. Where the total is
+  nothing, every post has an equal share.
+- **A post's shares are weighed** by each decision's `weight`, and the
+  mean is taken. Only the proportions between weights count.
+- **The result is set against the stage's best post**, which is 1, so
+  that a threshold means the same however many posts there are.
+- **Shares, and not a stretch from the lowest to the highest**: scores
+  that barely differ stay nearly alike, and a decision that scores
+  every post alike says nothing of their order.
+- **Agents that differ are asked at once. One agent is asked its
+  decisions one after another, in the order they are written.**
+- **A decision that fails is left out**, and the stage says which and
+  why. Where every one fails, the stage fails.
 
 ### What the agent is sent
 
@@ -299,18 +327,18 @@ each answered with numbers and never with words.
 
 - **`score`** is one `score` question for each post, which is the
   structured decision of that name. The question is
-  the post; its levels are the stage's `levels`. The agent answers a
+  the post; its levels are the decision's `levels`. The agent answers a
   probability for each level, and the daemon's log states the score:
   each level's position weighed by its probability. Divided by the last
   position, that is the post's score.
 - **`rank`** is one `choice` question for each pool. Its options are
   the pool's posts. The agent answers a probability for each option.
-- **The prompt is the stage's `instructions`.**
+- **The prompt is the decision's `instructions`.**
 - **A post is sent as its text.** `post_id`, `author`, `metrics` and
-  `images`, each `false` unless the stage says otherwise, add its id
-  and its address at X, who wrote it, its counts, and its pictures.
+  `images`, each `false` unless the decision says otherwise, add its
+  id and its address at X, who wrote it, its counts, and its pictures.
 - **`author` and `images` cost at X**, since a post is read without
-  either: where any stage has one, the gather reads it for every
+  either: where any decision has one, the gather reads it for every
   post. `post_id` and `metrics` cost nothing. A video is sent as its
   still.
 - **Several questions go in one decision**: `batch` posts for `score`,
@@ -318,9 +346,10 @@ each answered with numbers and never with words.
 
 ### Many posts, and rounds
 
-- **What a `score` stage gives is comparable from one run to the next**, since the
-  levels are fixed. A threshold means the same every time.
-- **`rank` scores are comparable only within a run.**
+- **What a `score` gives is fixed by its levels**, and what a `rank`
+  gives is a share of what it was asked among. Both are made shares of
+  the stage's posts before anything is kept, so a stage's scores are
+  comparable within a run, and not from one run to the next.
 - **With no more posts than `pool`, one question ranks them all**, and
   a post's score is the probability it was given.
 - **With more, `rank` runs `rounds` rounds.** The first pools the
@@ -334,7 +363,8 @@ each answered with numbers and never with words.
 
 ### What passes
 
-- **`output_threshold`** keeps posts at or above a score.
+- **`output_threshold`** keeps posts at or above a score, which is of
+  the stage's best post: 0.5 keeps those at least half as good as it.
 - **`output_top`** keeps the best few: `{"type": "fixed", "value": 5}`,
   or `{"type": "fraction", "value": 0.2}`, which rounds up.
 - **Both** apply the threshold first.
@@ -343,7 +373,7 @@ each answered with numbers and never with words.
 
 - **It is one the template's `structured_decision_agents` reaches**,
   or one a daemon of its `structured_decision_daemons` lists to the
-  tool. It is named in the stage by its template and its index, with
+  tool. It is named in the structured decision by its template and its index, with
   the route to its daemon where that is another, and never by its
   name: a name may be given to another agent. Another is refused when
   the psyop is set, and `list_structured_decision_agents` answers who
@@ -361,13 +391,17 @@ each answered with numbers and never with words.
 
 ### When a ranking fails
 
-- **An agent that cannot be asked fails the run at once**, with why:
-  it answers no structured decisions, it takes no pictures, or the
-  daemon does not let the tool reach it.
-- **An agent whose run ends with no answer** fails the run.
+- **An agent that cannot be asked fails its structured decision at
+  once**, with why: it answers no structured decisions, it takes no
+  pictures, or the daemon does not let the tool reach it.
+- **An agent whose run ends with no answer** fails its structured
+  decision.
 - **An answer is checked**, since the daemon checks none: one that
   leaves a question out, or gives a number of probabilities that is
-  not the number of levels, fails the run.
+  not the number of levels, fails its structured decision.
+- **A stage fails where every one of its structured decisions does.**
+  One that fails beside others that answer is left out, and the stage
+  says so.
 - **A failed run keeps what the failed stage was given**, and the next
   run begins there, so nothing is gathered twice.
 - **The call that ran the psyop answers the failure**, and `get_psyop`
