@@ -350,8 +350,8 @@ mod tests {
             assert!(minimum(no).expect_err("no amount").contains("from 0.001"), "{no}");
         }
         assert_eq!(
-            text(Some("alice"), 100, 500, Some("diverge://dependency-tools/77aa/9f2c/0/frontend")),
-            "The agent `alice` needs 0.4 US dollars of credits added to the X App, which every agent's X tool on this daemon spends from: its balance is 0.1, and 0.5 is wanted. [open the tool's frontend](diverge://dependency-tools/77aa/9f2c/0/frontend), and buy them in X's developer console, which is shown there. An empty reply has the balance looked at again; a reply that says something is given to the agent as its answer."
+            text(Some("alice"), 100, 500, Some("diverge://tools/77aa/9f2c/0/frontend")),
+            "The agent `alice` needs 0.4 US dollars of credits added to the X App, which every agent's X tool on this daemon spends from: its balance is 0.1, and 0.5 is wanted. [open the tool's frontend](diverge://tools/77aa/9f2c/0/frontend), and buy them in X's developer console, which is shown there. An empty reply has the balance looked at again; a reply that says something is given to the agent as its answer."
         );
         // Rule 6: what says nothing is no text, and text that is blank.
         assert!(!says(&[]) && !says(&[ContentBlock::text(""), ContentBlock::text(" \n\t")]));
@@ -391,7 +391,7 @@ mod tests {
             let waiting = requesting(&state, 500, HOUR);
             // Rules 2 and 4: in the mode, with the image's lock, and a request that says what is short.
             until(|| mode(&state) == Mode::Credits && asks.texts().len() == 1, "the request").await;
-            assert!(asks.texts()[0].starts_with("The agent `alice` needs 0.4 US dollars of credits added to the X App") && asks.texts()[0].contains("its balance is 0.1, and 0.5 is wanted. [open the tool's frontend](diverge://dependency-tools/77aa/9f2c/0/frontend)"), "{}", asks.texts()[0]);
+            assert!(asks.texts()[0].starts_with("The agent `alice` needs 0.4 US dollars of credits added to the X App") && asks.texts()[0].contains("its balance is 0.1, and 0.5 is wanted. [open the tool's frontend](diverge://tools/77aa/9f2c/0/frontend)"), "{}", asks.texts()[0]);
             assert_eq!((shown(&state), free(&state).await, fake.count()), (Some(json!({ "balance": 0.1, "minimum": 0.5, "add": 0.4 })), false, 0));
             // Rule 5: Check asks X at once, however young what is kept is. It is still short, by less.
             fake.answer(200, credits(0.3, 0.0));

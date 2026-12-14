@@ -23,7 +23,7 @@ use crate::x::client::X;
 pub struct Own {
     /// The agent it is of: the one whose X account this is.
     pub agent: key::Agent,
-    /// Its own dependency template, by id: what a link to its frontend
+    /// Its own tool template, by id: what a link to its frontend
     /// names it by.
     pub template: String,
     /// The agents a psyop's stage may name.

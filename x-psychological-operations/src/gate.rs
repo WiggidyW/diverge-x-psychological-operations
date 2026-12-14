@@ -349,7 +349,7 @@ mod tests {
 
     #[test]
     fn a_request_is_one_sentence_and_a_link() {
-        assert_eq!(text(true, Some("alice"), Some("diverge://dependency-tools/77aa/9f2c/0/frontend")), "X-Psychological-Operations has no X App, which every agent's X tool on this daemon calls X with: [open the tool's frontend](diverge://dependency-tools/77aa/9f2c/0/frontend), and register one by the steps shown there.");
+        assert_eq!(text(true, Some("alice"), Some("diverge://tools/77aa/9f2c/0/frontend")), "X-Psychological-Operations has no X App, which every agent's X tool on this daemon calls X with: [open the tool's frontend](diverge://tools/77aa/9f2c/0/frontend), and register one by the steps shown there.");
         assert_eq!(text(false, Some("alice"), Some("diverge://x")), "The agent `alice` is not signed in to X: [open the tool's frontend](diverge://x), sign in as the X account it is to be, and approve the app.");
         assert_eq!(text(false, None, None), "An agent is not signed in to X: open the tool's frontend, sign in as the X account it is to be, and approve the app.");
     }
@@ -374,7 +374,7 @@ mod tests {
             let gate = tokio::spawn(run(Arc::clone(&state)));
             // Rule 2: this tool asks for the App.
             until(|| mode(&state) == Mode::XApp && asks.texts().len() == 1, "the App is asked for").await;
-            assert!(asks.texts()[0].contains("has no X App") && asks.texts()[0].contains("diverge://dependency-tools/77aa/9f2c/0/frontend"));
+            assert!(asks.texts()[0].contains("has no X App") && asks.texts()[0].contains("diverge://tools/77aa/9f2c/0/frontend"));
             // Rule 5: answered, it is made again, since the need stands.
             asks.end(0, Ended::Answered(Vec::new()));
             until(|| asks.texts().len() == 2, "it is asked for again").await;

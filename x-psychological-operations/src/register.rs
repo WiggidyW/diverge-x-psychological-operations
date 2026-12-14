@@ -44,14 +44,15 @@ fn permissions(ranking: Option<(&agents::Within, &Reach<daemons::Listed>)>, requ
     permissions
 }
 
-/// The agent a registration says this tool is of. The tool is an
-/// agent's dependency tool of scope `instance`, and nothing else: it
-/// is one X account, which is one agent's.
+/// The agent a registration says this tool is of: it is one X account,
+/// which is one agent's. Its image's scope is `instance`, so the daemon
+/// registers every tool of it with an agent as its owner, and the other
+/// arm is never taken: it is there because the owner is read from a
+/// value that has other shapes.
 fn agent(request: &Request) -> Result<key::Agent, String> {
     match &request.which {
         Which::Owner(key::Owner::Agent(agent)) => Ok(agent.clone()),
-        Which::Owner(key::Owner::Template) => Err("X-Psychological-Operations is one agent's, and this one is its template's: declare it with the scope `instance`".to_string()),
-        Which::Index(_) => Err("X-Psychological-Operations is one agent's dependency tool, and this one is a standalone tool: an agent declares it, with the scope `instance`".to_string()),
+        _ => Err("X-Psychological-Operations is one agent's own, and this registration names no agent as its owner".to_string()),
     }
 }
 
@@ -61,11 +62,11 @@ fn agent(request: &Request) -> Result<key::Agent, String> {
 ///    more than nothing, are `400`, with why: this is the only check
 ///    of them there is, and what it says is what a person reads as the
 ///    tool's start error.
-/// 2. A tool that is not one agent's dependency tool is `400`: see
+/// 2. A registration that names no agent as its owner is `400`: see
 ///    [`agent`].
 /// 3. A second registration is `409`, whatever it carries.
 /// 4. Otherwise `200`, with [`permissions`]. A tool declares no
-///    dependencies. The [`gate`](crate::gate) is begun: from then on
+///    tools. The [`gate`](crate::gate) is begun: from then on
 ///    the tool asks a person for what it lacks.
 pub async fn register(State(state): State<Shared>, Json(request): Json<Request>) -> Result<(StatusCode, Json<Response>), (StatusCode, Json<Value>)> {
     // Rule 1.
@@ -110,17 +111,16 @@ mod tests {
     }
 
     fn registration(which: Value) -> Request {
-        let mut request = json!({ "arguments": {}, "template": "77aa", "image": { "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000", "references": [] }, "kind": "dependency_tool" });
+        let mut request = json!({ "arguments": {}, "template": "77aa", "image": { "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000", "references": [] }, "kind": "tool" });
         request.as_object_mut().expect("an object").extend(which.as_object().expect("an object").clone());
         serde_json::from_value(request).expect("a registration")
     }
 
     #[test]
-    fn the_tool_is_one_agents_dependency_tool() {
+    fn the_tool_is_one_agents_own() {
         let helper = json!({ "template": "9f2c", "index": 2, "name": "helper" });
         let agent = agent(&registration(json!({ "owner": { "agent": helper } }))).expect("an agent's");
         assert_eq!((agent.template.as_str(), agent.index, agent.name.as_deref()), ("9f2c", 2, Some("helper")));
-        assert!(super::agent(&registration(json!({ "owner": "template" }))).expect_err("its template's").contains("scope `instance`"));
-        assert!(super::agent(&registration(json!({ "index": 0 }))).expect_err("standalone").contains("standalone tool"));
+        assert!(super::agent(&registration(json!({ "owner": "template" }))).is_err());
     }
 }

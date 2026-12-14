@@ -14,7 +14,7 @@
 //!    was lost. What an answer says is given to whoever asked, who
 //!    may read it or not.
 //! 3. **The link to the tool's frontend is Diverge's own**: it names
-//!    the tool by its dependency template and the agent it is of, and
+//!    the tool by its tool template and the agent it is of, and
 //!    names no daemon, so it is read against the daemon the request
 //!    came from.
 
@@ -51,7 +51,7 @@ pub enum Standing {
 /// Rule 3: the link to the tool's frontend, as text.
 pub fn frontend(own: &Own) -> Option<String> {
     let agent = link::Agent { template: own.agent.template.clone(), index: own.agent.index };
-    Link::new(Target::DependencyTool { template: own.template.clone(), agent: Some(agent) }, Tab::Frontend).map(|link| link.to_string())
+    Link::new(Target::Tool { template: own.template.clone(), agent: Some(agent) }, Tab::Frontend).map(|link| link.to_string())
 }
 
 /// What requests are made through: the daemon, or in a test, a fake.
@@ -194,6 +194,6 @@ mod tests {
     #[test]
     fn the_link_names_the_tool_by_its_template_and_its_agent() {
         let own = Own { agent: serde_json::from_value(serde_json::json!({ "template": "9f2c", "index": 3, "name": "alice" })).expect("an agent"), template: "77aa".to_string(), structured_decision_agents: serde_json::from_value(serde_json::json!("any")).expect("a reach"), structured_decision_daemons: serde_json::from_value(serde_json::json!({ "ids": [] })).expect("a reach"), quota: 1000, x_api: true, psyops: true };
-        assert_eq!(frontend(&own).as_deref(), Some("diverge://dependency-tools/77aa/9f2c/3/frontend"));
+        assert_eq!(frontend(&own).as_deref(), Some("diverge://tools/77aa/9f2c/3/frontend"));
     }
 }

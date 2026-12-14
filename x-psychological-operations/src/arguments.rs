@@ -1,7 +1,7 @@
 //! The arguments a tool of this image is made with: the `arguments` of
 //! its template.
 
-use diverge_sdk::shared::permission::{Grant, Reach, accounts, agents, daemons, dependency_tools, standalone_tools};
+use diverge_sdk::shared::permission::{Grant, Reach, accounts, agents, daemons, tools};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -91,12 +91,9 @@ pub enum Request {
     /// of, a list as `{"agents": [{"template": "…", "index": 0}]}`, or
     /// tags.
     Agents(agents::Within),
-    /// Standalone tools: `"any"`, a list as `{"tools": [{"template":
-    /// "…", "index": 0}]}`, or tags.
-    StandaloneTools(standalone_tools::Within),
-    /// Dependency tools: `"any"`, a list as `{"tools": [{"template":
-    /// "…", "owner": "template"}]}`, or tags.
-    DependencyTools(dependency_tools::Within),
+    /// Tools: `"any"`, a list as `{"tools": [{"template": "…",
+    /// "owner": "template"}]}`, or tags.
+    Tools(tools::Within),
 }
 
 impl From<Request> for Grant {
@@ -105,8 +102,7 @@ impl From<Request> for Grant {
         match request {
             Request::Accounts(within) => Grant::Accounts(accounts::Permission::Over { actions: vec![accounts::Over::Request], within }),
             Request::Agents(within) => Grant::Agents(agents::Permission::Over { actions: vec![agents::Over::Request], within }),
-            Request::StandaloneTools(within) => Grant::StandaloneTools(standalone_tools::Permission::Over { actions: vec![standalone_tools::Over::Request], within }),
-            Request::DependencyTools(within) => Grant::DependencyTools(dependency_tools::Permission::Over { actions: vec![dependency_tools::Over::Request], within }),
+            Request::Tools(within) => Grant::Tools(tools::Permission::Over { actions: vec![tools::Over::Request], within }),
         }
     }
 }
@@ -159,13 +155,17 @@ mod tests {
 
     #[test]
     fn the_arguments_are_read() {
-        let given = arguments(json!({ "structured_decision_agents": { "any_tags": ["structured-decisions"] }, "quota_usd": 2.5, "requests": [{ "accounts": "any" }, { "agents": { "any_tags": ["oncall"] } }, { "agents": "attached" }] })).expect("the arguments");
+        let given = arguments(json!({ "structured_decision_agents": { "any_tags": ["structured-decisions"] }, "quota_usd": 2.5, "requests": [{ "accounts": "any" }, { "agents": { "any_tags": ["oncall"] } }, { "agents": "attached" }, { "tools": "any" }] })).expect("the arguments");
         // A request is the daemon's grant to make one, over that kind, that far.
         let grants: Vec<Grant> = given.requests.iter().cloned().map(Grant::from).collect();
         assert_eq!(
             serde_json::to_value(&grants).expect("JSON"),
-            json!([{ "accounts": { "actions": ["request"], "within": "any" } }, { "agents": { "actions": ["request"], "within": { "any_tags": ["oncall"] } } }, { "agents": { "actions": ["request"], "within": "attached" } }])
+            json!([{ "accounts": { "actions": ["request"], "within": "any" } }, { "agents": { "actions": ["request"], "within": { "any_tags": ["oncall"] } } }, { "agents": { "actions": ["request"], "within": "attached" } }, { "tools": { "actions": ["request"], "within": "any" } }])
         );
+        // The two kinds of tool there were are no kind of request now.
+        for kind in ["standalone_tools", "dependency_tools"] {
+            assert!(serde_json::from_value::<Request>(json!({ kind: "any" })).is_err(), "{kind}");
+        }
         assert_eq!(given.quota(), Ok(2500));
         assert_eq!(serde_json::to_value(given.agents()).expect("JSON"), json!({ "any_tags": ["structured-decisions"] }));
         assert_eq!(serde_json::to_value(&given.structured_decision_daemons).expect("JSON"), json!({ "ids": [] }));

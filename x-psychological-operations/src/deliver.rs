@@ -379,7 +379,7 @@ mod tests {
         desktop::showing(state).expect("a browser").address
     }
 
-    const LINK: &str = "diverge://dependency-tools/77aa/9f2c/0/frontend";
+    const LINK: &str = "diverge://tools/77aa/9f2c/0/frontend";
 
     #[test]
     fn a_request_names_the_agent_how_many_wait_and_the_frontend() {
