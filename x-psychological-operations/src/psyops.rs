@@ -40,6 +40,8 @@ pub const MOST_POSTS: u64 = 500;
 pub const SOURCES: usize = 10;
 /// How many stages a psyop has at most.
 pub const STAGES: usize = 255;
+/// How many structured decisions a stage has at most.
+pub const DECISIONS: usize = 255;
 /// How many posts a `score` stage asks of in one decision, where it
 /// does not say.
 pub const BATCH: u64 = 20;
@@ -141,15 +143,13 @@ pub enum Sort {
     Replies,
 }
 
-/// What a stage is.
+/// What a structured decision asks its agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum StageType {
-    /// It asks nobody, and scores every post 1.
-    Bare,
-    /// It asks its agent, of each post, which of `levels` it is.
+pub enum DecisionType {
+    /// Of each post, which of `levels` it is.
     Score,
-    /// It asks its agent, of each pool of posts, which one.
+    /// Of each pool of posts, which one.
     Rank,
 }
 
@@ -169,36 +169,37 @@ pub enum Top {
     },
 }
 
-/// One stage of a psyop: it scores the posts it is given, and keeps
-/// those that pass.
+/// One structured decision of a stage: one agent, asked one thing of
+/// the stage's posts, and how much its answer counts.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct Stage {
-    /// What it is: `bare`, `score` or `rank`.
-    pub r#type: StageType,
+pub struct StructuredDecision {
+    /// What it asks: `score` or `rank`.
+    pub r#type: DecisionType,
+    /// How much it counts beside the stage's other structured
+    /// decisions: more than 0. Only the proportions between weights
+    /// count: 2 and 1 are as 4 and 2.
+    pub weight: f64,
     /// The agent it asks, as `{"template": …, "index": …}`, with its
     /// `relay` where it is on another daemon: one that
     /// `list_structured_decision_agents` answers, named as it is
-    /// there. `score` and `rank` have one, and `bare` has none.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub agent: Option<Whom>,
-    /// What the agent is asked. `score` and `rank` have one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub instructions: Option<String>,
-    /// What a `score` stage scores a post as, from the least to the
-    /// most: 2 at least.
+    /// there.
+    pub agent: Whom,
+    /// What the agent is asked.
+    pub instructions: String,
+    /// What a `score` scores a post as, from the least to the most:
+    /// 2 to 20.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub levels: Option<Vec<String>>,
-    /// How many posts a `score` stage asks of in one decision: 1 to 50.
+    /// How many posts a `score` asks of in one decision: 1 to 50.
     /// Absent, 20.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub batch: Option<u64>,
-    /// How many posts a `rank` stage puts in one pool: 2 to 50.
-    /// Absent, 10.
+    /// How many posts a `rank` puts in one pool: 2 to 50. Absent, 10.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pool: Option<u64>,
-    /// How many rounds a `rank` stage runs where it has more posts
-    /// than one pool holds: 1 to 10. Absent, 3.
+    /// How many rounds a `rank` runs where it has more posts than one
+    /// pool holds: 1 to 10. Absent, 3.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rounds: Option<u64>,
     /// Whether the agent is told each post's id and its address at
@@ -208,18 +209,33 @@ pub struct Stage {
     pub post_id: bool,
     /// Whether the agent is told who wrote each post. X charges for
     /// an author as for a user, so the gather reads the authors only
-    /// where a stage has this: 0.010 a post more.
+    /// where a structured decision has this: 0.010 a post more.
     #[serde(default)]
     pub author: bool,
     /// Whether the agent is told each post's counts.
     #[serde(default)]
     pub metrics: bool,
     /// Whether the agent is shown each post's pictures. The gather
-    /// asks X for them only where a stage has this: up to 0.020 a
-    /// post more.
+    /// asks X for them only where a structured decision has this: up
+    /// to 0.020 a post more.
     #[serde(default)]
     pub images: bool,
-    /// The least score a post passes with: 0 to 1.
+}
+
+/// One stage of a psyop: its structured decisions score the posts it
+/// is given, together, and it keeps those that pass.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Stage {
+    /// Who is asked, and what: 255 at most. Agents that differ are
+    /// asked at once; one agent is asked its own one after another,
+    /// in this order. Each one's scores are made shares of their
+    /// total, the shares are weighed by `weight`, and the best post
+    /// of the stage is 1. With none, nobody is asked: every post is
+    /// 1, in the order it came.
+    #[serde(default)]
+    pub structured_decisions: Vec<StructuredDecision>,
+    /// The least score a post passes with: 0 to 1, of the best post's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_threshold: Option<f64>,
     /// How many of the best pass.
@@ -280,24 +296,29 @@ pub fn check(psyop: &Psyop) -> Result<(), String> {
     }
     for (index, stage) in psyop.stages.iter().enumerate() {
         let of = format!("`stages[{index}]`");
-        let asks = stage.r#type != StageType::Bare;
-        if asks != stage.agent.is_some() {
-            return Err(if asks { format!("{of} asks an agent, and names none: give `agent`, one of `list_structured_decision_agents`") } else { format!("{of} is `bare`, which asks nobody, and names an `agent`") });
+        if stage.structured_decisions.len() > DECISIONS {
+            return Err(format!("{of} has {DECISIONS} `structured_decisions` at most, and this has {}", stage.structured_decisions.len()));
         }
-        if asks && stage.instructions.as_deref().is_none_or(|instructions| instructions.trim().is_empty()) {
-            return Err(format!("{of} asks an agent, and has no `instructions` for it"));
-        }
-        if stage.r#type == StageType::Score && stage.levels.as_ref().is_none_or(|levels| levels.len() < 2 || levels.len() > 20 || levels.iter().any(|level| level.trim().is_empty())) {
-            return Err(format!("{of} is a `score`, which needs 2 to 20 `levels`, none of them empty, from the least to the most"));
-        }
-        if stage.batch.is_some_and(|batch| batch == 0 || batch > 50) {
-            return Err(format!("{of}: `batch` is 1 to 50"));
-        }
-        if stage.pool.is_some_and(|pool| !(2..=50).contains(&pool)) {
-            return Err(format!("{of}: `pool` is 2 to 50"));
-        }
-        if stage.rounds.is_some_and(|rounds| rounds == 0 || rounds > 10) {
-            return Err(format!("{of}: `rounds` is 1 to 10"));
+        for (place, decision) in stage.structured_decisions.iter().enumerate() {
+            let of = format!("`stages[{index}].structured_decisions[{place}]`");
+            if !(decision.weight.is_finite() && decision.weight > 0.0 && decision.weight <= 1_000_000_000.0) {
+                return Err(format!("{of}: `weight` is how much it counts beside the others, a number more than 0, and {} was given", decision.weight));
+            }
+            if decision.instructions.trim().is_empty() {
+                return Err(format!("{of} asks an agent, and has no `instructions` for it"));
+            }
+            if decision.r#type == DecisionType::Score && decision.levels.as_ref().is_none_or(|levels| levels.len() < 2 || levels.len() > 20 || levels.iter().any(|level| level.trim().is_empty())) {
+                return Err(format!("{of} is a `score`, which needs 2 to 20 `levels`, none of them empty, from the least to the most"));
+            }
+            if decision.batch.is_some_and(|batch| batch == 0 || batch > 50) {
+                return Err(format!("{of}: `batch` is 1 to 50"));
+            }
+            if decision.pool.is_some_and(|pool| !(2..=50).contains(&pool)) {
+                return Err(format!("{of}: `pool` is 2 to 50"));
+            }
+            if decision.rounds.is_some_and(|rounds| rounds == 0 || rounds > 10) {
+                return Err(format!("{of}: `rounds` is 1 to 10"));
+            }
         }
         if stage.output_threshold.is_some_and(|threshold| !(0.0..=1.0).contains(&threshold)) {
             return Err(format!("{of}: `output_threshold` is a score, from 0 to 1"));
@@ -315,16 +336,21 @@ pub fn check(psyop: &Psyop) -> Result<(), String> {
 }
 
 impl Psyop {
-    /// Whether its gathering asks X for the posts' pictures and
-    /// videos: where a stage shows them.
-    pub fn media(&self) -> bool {
-        self.stages.iter().any(|stage| stage.images)
+    /// Every structured decision of every stage.
+    pub fn decisions(&self) -> impl Iterator<Item = &StructuredDecision> {
+        self.stages.iter().flat_map(|stage| stage.structured_decisions.iter())
     }
 
-    /// Whether its gathering reads the posts' authors: where a stage
-    /// shows them.
+    /// Whether its gathering asks X for the posts' pictures and
+    /// videos: where a structured decision shows them.
+    pub fn media(&self) -> bool {
+        self.decisions().any(|decision| decision.images)
+    }
+
+    /// Whether its gathering reads the posts' authors: where a
+    /// structured decision shows them.
     pub fn authors(&self) -> bool {
-        self.stages.iter().any(|stage| stage.author)
+        self.decisions().any(|decision| decision.author)
     }
 }
 
@@ -419,7 +445,7 @@ pub async fn set(state: &State, name: &str, psyop: Psyop, now: DateTime<Utc>) ->
     named(name)?;
     check(&psyop)?;
     // Rule 2: who its agents are.
-    let asked: Vec<&Whom> = psyop.stages.iter().filter_map(|stage| stage.agent.as_ref()).collect();
+    let asked: Vec<&Whom> = psyop.decisions().map(|decision| &decision.agent).collect();
     if !asked.is_empty() {
         let reached = reached(state).await?;
         if let Some(stranger) = asked.into_iter().find(|agent| !reached.agents.iter().any(|known| known.is(agent))) {
@@ -561,8 +587,11 @@ pub mod tests {
             ],
             "sort": "newest",
             "stages": [
-                { "type": "score", "agent": { "template": "aa11", "index": 0 }, "instructions": "How much does this post invite a thoughtful reply?", "levels": ["Not at all", "A little", "Clearly", "Strongly"], "output_threshold": 0.5 },
-                { "type": "rank", "agent": { "template": "aa11", "index": 0 }, "instructions": "Which is most worth replying to?", "pool": 10, "rounds": 3, "output_top": { "type": "fixed", "value": 5 } }
+                { "structured_decisions": [
+                    { "type": "score", "weight": 2, "agent": { "template": "aa11", "index": 0 }, "instructions": "How much does this post invite a thoughtful reply?", "levels": ["Not at all", "A little", "Clearly", "Strongly"] },
+                    { "type": "rank", "weight": 1, "agent": { "template": "bb22", "index": 0 }, "instructions": "Which is most on the subject?" }
+                  ], "output_threshold": 0.5 },
+                { "structured_decisions": [{ "type": "rank", "weight": 1, "agent": { "template": "aa11", "index": 0 }, "instructions": "Which is most worth replying to?", "pool": 10, "rounds": 3 }], "output_top": { "type": "fixed", "value": 5 } }
             ],
             "message": "Worth a reply."
         }));
@@ -572,13 +601,15 @@ pub mod tests {
         assert_eq!(max_cost(&read), (109 + 54) * 5);
         assert_eq!((max_cost(&psyop(json!({ "sources": [{ "type": "timeline" }] }))), max_cost(&psyop(json!({ "sources": [{ "type": "for_you", "max_posts": 30 }, { "type": "timeline", "max_posts": 10 }] })))), (500, 200));
         // A stage that shows pictures has every post asked with its media: four at most, at 0.005 each.
-        let shown = psyop(json!({ "sources": [{ "type": "search", "query": "a", "max_posts": 11 }], "stages": [{ "type": "bare" }, { "type": "score", "agent": { "template": "aa11", "index": 0 }, "instructions": "?", "levels": ["no", "yes"], "images": true }] }));
+        let shown = psyop(json!({ "sources": [{ "type": "search", "query": "a", "max_posts": 11 }], "stages": [{}, { "structured_decisions": [{ "type": "rank", "weight": 1, "agent": { "template": "aa11", "index": 0 }, "instructions": "?" }, { "type": "score", "weight": 1, "agent": { "template": "aa11", "index": 0 }, "instructions": "?", "levels": ["no", "yes"], "images": true }] }] }));
         assert_eq!((shown.media(), read.media(), max_cost(&shown)), (true, false, 20 * 25));
         // A stage that shows who wrote a post has an author read for each post a source keeps.
-        let signed = psyop(json!({ "sources": [{ "type": "search", "query": "a", "max_posts": 11 }, { "type": "timeline" }], "stages": [{ "type": "rank", "agent": { "template": "aa11", "index": 0 }, "instructions": "?", "author": true, "post_id": true }] }));
+        let signed = psyop(json!({ "sources": [{ "type": "search", "query": "a", "max_posts": 11 }, { "type": "timeline" }], "stages": [{ "structured_decisions": [{ "type": "rank", "weight": 1, "agent": { "template": "aa11", "index": 0 }, "instructions": "?", "author": true, "post_id": true }] }] }));
         assert_eq!((signed.authors(), read.authors(), max_cost(&signed)), (true, false, 20 * 5 + 11 * 10 + 100 * 5 + 100 * 10));
-        assert!(signed.stages[0].post_id && !read.stages[0].post_id);
-        assert_eq!((read.sources[1].filter.as_ref().and_then(|filter| filter.min_likes), read.stages[1].output_top, read.stages[0].author), (Some(2), Some(Top::Fixed { value: 5 }), false));
+        assert!(signed.stages[0].structured_decisions[0].post_id && !read.stages[0].structured_decisions[0].post_id);
+        assert_eq!((read.sources[1].filter.as_ref().and_then(|filter| filter.min_likes), read.stages[1].output_top, read.stages[0].structured_decisions[0].author), (Some(2), Some(Top::Fixed { value: 5 }), false));
+        // A stage is its structured decisions, each with its weight, and what it keeps; with none it asks nobody.
+        assert_eq!((read.stages[0].structured_decisions.len(), read.stages[0].structured_decisions[0].weight, read.stages[0].structured_decisions[1].r#type, read.decisions().count(), shown.stages[0].structured_decisions.len()), (2, 2.0, DecisionType::Rank, 3, 0));
         // The least there is to one: a source, and nothing else.
         let least = psyop(json!({ "sources": [{ "type": "timeline" }] }));
         assert_eq!((check(&least), least.sort, least.stages.len()), (Ok(()), Sort::Newest, 0));
@@ -590,18 +621,26 @@ pub mod tests {
 
     #[test]
     fn a_psyop_that_could_not_run_is_refused() {
-        let scoring = json!({ "type": "score", "agent": { "template": "aa11", "index": 0 }, "instructions": "How good?", "levels": ["bad", "good"] });
+        let scoring = json!({ "type": "score", "weight": 1, "agent": { "template": "aa11", "index": 0 }, "instructions": "How good?", "levels": ["bad", "good"] });
+        // A psyop of one stage of one structured decision, which differs from `scoring` by `change`.
         let with = |change: Value| {
-            let mut stage = scoring.clone();
+            let mut decision = scoring.clone();
             for (name, value) in change.as_object().expect("an object") {
                 if value.is_null() {
-                    stage.as_object_mut().expect("an object").remove(name);
+                    decision.as_object_mut().expect("an object").remove(name);
                 } else {
-                    stage[name] = value.clone();
+                    decision[name] = value.clone();
                 }
             }
+            json!({ "sources": [{ "type": "timeline" }], "stages": [{ "structured_decisions": [decision] }] })
+        };
+        // A psyop of one stage, which keeps as `kept` says.
+        let keeping = |kept: Value| {
+            let mut stage = json!({ "structured_decisions": [scoring.clone()] });
+            stage.as_object_mut().expect("an object").extend(kept.as_object().expect("an object").clone());
             json!({ "sources": [{ "type": "timeline" }], "stages": [stage] })
         };
+        let many = |decisions: usize| json!({ "sources": [{ "type": "timeline" }], "stages": [{ "structured_decisions": vec![scoring.clone(); decisions] }] });
         for (what, why) in [
             (json!({ "sources": [] }), "1 to 10 `sources`"),
             (json!({ "sources": [{ "type": "search" }] }), "has no `query`"),
@@ -610,18 +649,31 @@ pub mod tests {
             (json!({ "sources": [{ "type": "for_you" }, { "type": "for_you", "max_posts": 5 }] }), "one `for_you` source at most"),
             (json!({ "sources": [{ "type": "timeline", "max_posts": 501 }] }), "`max_posts` is 1 to 500"),
             (json!({ "sources": [{ "type": "timeline" }], "message": "m".repeat(501) }), "500 characters at most"),
-            (with(json!({ "agent": null })), "names none"),
+            (json!({ "sources": [{ "type": "timeline" }], "stages": vec![json!({}); 256] }), "255 `stages` at most"),
+            (many(256), "`stages[0]` has 255 `structured_decisions` at most, and this has 256"),
+            (with(json!({ "weight": 0 })), "`stages[0].structured_decisions[0]`: `weight` is how much it counts beside the others, a number more than 0, and 0 was given"),
+            (with(json!({ "weight": -2.5 })), "a number more than 0, and -2.5 was given"),
             (with(json!({ "instructions": " " })), "has no `instructions`"),
             (with(json!({ "levels": ["only one"] })), "2 to 20 `levels`"),
+            (with(json!({ "levels": null })), "2 to 20 `levels`"),
             (with(json!({ "batch": 0 })), "`batch` is 1 to 50"),
             (with(json!({ "type": "rank", "levels": null, "pool": 1 })), "`pool` is 2 to 50"),
             (with(json!({ "type": "rank", "levels": null, "rounds": 11 })), "`rounds` is 1 to 10"),
-            (with(json!({ "output_threshold": 1.5 })), "from 0 to 1"),
-            (with(json!({ "output_top": { "type": "fixed", "value": 0 } })), "1 post at least"),
-            (with(json!({ "output_top": { "type": "fraction", "value": 0.0 } })), "more than 0"),
-            (with(json!({ "type": "bare", "levels": null, "instructions": null })), "names an `agent`"),
+            (keeping(json!({ "output_threshold": 1.5 })), "from 0 to 1"),
+            (keeping(json!({ "output_top": { "type": "fixed", "value": 0 } })), "1 post at least"),
+            (keeping(json!({ "output_top": { "type": "fraction", "value": 0.0 } })), "more than 0"),
         ] {
             assert!(check(&psyop(what.clone())).expect_err("refused").contains(why), "{what}");
+        }
+        // As many as there may be, of either, is taken.
+        assert_eq!((check(&psyop(many(255))), check(&psyop(json!({ "sources": [{ "type": "timeline" }], "stages": vec![json!({}); 255] })))), (Ok(()), Ok(())));
+        // What a structured decision must say is not left out, and it is one of the two kinds.
+        for no in [with(json!({ "weight": null })), with(json!({ "agent": null })), with(json!({ "instructions": null })), with(json!({ "type": null })), with(json!({ "type": "bare" })), with(json!({ "type": "rate" })), with(json!({ "output_top": { "type": "fixed", "value": 1 } }))] {
+            assert!(serde_json::from_value::<Psyop>(no.clone()).is_err(), "{no}");
+        }
+        // A stage as it was written before, itself asking an agent, is refused.
+        for old in [json!({ "type": "bare" }), scoring.clone(), json!({ "type": "rank", "agent": { "template": "aa11", "index": 0 }, "instructions": "Which?" })] {
+            assert!(serde_json::from_value::<Psyop>(json!({ "sources": [{ "type": "timeline" }], "stages": [old] })).is_err(), "{old}");
         }
         assert!(named("").is_err() && named(&"n".repeat(101)).is_err() && named("eth replies").is_ok());
     }
@@ -633,14 +685,14 @@ pub mod tests {
             let bare = json!({ "sources": [{ "type": "timeline" }], "message": "Look." });
             assert_eq!(set(&state, "b", psyop(bare.clone()), at(0)).await, Ok(json!({ "name": "b", "replaced": false, "max_cost": 0.5 })));
             // Rule 2: a stage's agent is one of the structured decision agents.
-            let ranked = json!({ "sources": [{ "type": "timeline" }], "stages": [{ "type": "rank", "agent": { "template": "aa11", "index": 0 }, "instructions": "Which?" }] });
+            let ranked = json!({ "sources": [{ "type": "timeline" }], "stages": [{ "structured_decisions": [{ "type": "rank", "weight": 1, "agent": { "template": "aa11", "index": 0 }, "instructions": "Which?" }] }] });
             // And is never named by its name.
-            assert!(serde_json::from_value::<Psyop>(json!({ "sources": [{ "type": "timeline" }], "stages": [{ "type": "rank", "agent": { "name": "judge" }, "instructions": "Which?" }] })).is_err());
+            assert!(serde_json::from_value::<Psyop>(json!({ "sources": [{ "type": "timeline" }], "stages": [{ "structured_decisions": [{ "type": "rank", "weight": 1, "agent": { "name": "judge" }, "instructions": "Which?" }] }] })).is_err());
             assert!(set(&state, "a", psyop(ranked.clone()), at(1)).await.expect_err("no agent").contains("is not one of this tool's structured decision agents"));
             state.decisions_fake().structured_decision_agents.lock().expect("the fake").push(judge());
             assert_eq!(set(&state, "a", psyop(ranked), at(1)).await, Ok(json!({ "name": "a", "replaced": false, "max_cost": 0.5 })));
             // One of the same template and index on another daemon is another agent.
-            let elsewhere = json!({ "sources": [{ "type": "timeline" }], "stages": [{ "type": "rank", "agent": { "template": "aa11", "index": 0, "relay": ["3xK9"] }, "instructions": "Which?" }] });
+            let elsewhere = json!({ "sources": [{ "type": "timeline" }], "stages": [{ "structured_decisions": [{ "type": "rank", "weight": 1, "agent": { "template": "aa11", "index": 0, "relay": ["3xK9"] }, "instructions": "Which?" }] }] });
             assert!(set(&state, "a", psyop(elsewhere.clone()), at(2)).await.expect_err("no agent").contains("is not one of this tool's structured decision agents"));
             state.decisions_fake().structured_decision_agents.lock().expect("the fake").push(StructuredDecisionAgent { relay: Some(serde_json::from_value(json!(["3xK9"])).expect("a route")), ..judge() });
             assert_eq!(set(&state, "a", psyop(elsewhere), at(2)).await, Ok(json!({ "name": "a", "replaced": true, "max_cost": 0.5 })));
@@ -652,7 +704,7 @@ pub mod tests {
             // The agent the tool is of is never one of them, though the daemon lists it: it is the one waiting.
             state.decisions_fake().structured_decision_agents.lock().expect("the fake").push(StructuredDecisionAgent { template: "9f2c".to_string(), index: 0, relay: None, name: Some("alice".to_string()), tags: Vec::new() });
             assert_eq!(structured_decision_agents(&state, Asked::default()).await.expect("listed")["structured_decision_agents"].as_array().expect("agents").len(), 2);
-            let itself = json!({ "sources": [{ "type": "timeline" }], "stages": [{ "type": "rank", "agent": { "template": "9f2c", "index": 0 }, "instructions": "Which?" }] });
+            let itself = json!({ "sources": [{ "type": "timeline" }], "stages": [{ "structured_decisions": [{ "type": "rank", "weight": 1, "agent": { "template": "9f2c", "index": 0 }, "instructions": "Which?" }] }] });
             assert!(set(&state, "own", psyop(itself), at(2)).await.expect_err("itself").contains("is not one of this tool's structured decision agents"));
             let after = structured_decision_agents(&state, Asked { after: Some("aa11:0"), before: None, count: None }).await.expect("listed");
             assert_eq!((after["structured_decision_agents"].as_array().expect("agents").len(), after["structured_decision_agents"][0]["relay"].clone()), (1, json!(["3xK9"])));

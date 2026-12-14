@@ -1,20 +1,20 @@
-//! A stage: it scores the posts it is given, from 0 to 1, and keeps
-//! those that pass.
+//! A stage: its structured decisions score the posts it is given,
+//! together, and it keeps those that pass.
 //!
 //! The rules:
 //!
-//! 1. **`bare` asks nobody**, scores every post 1, and keeps their
-//!    order.
-//! 2. **`score` asks its agent, of each post, which of `levels` it
+//! 1. **A stage with no structured decision asks nobody**, scores
+//!    every post 1, and keeps their order.
+//! 2. **A `score` asks its agent, of each post, which of `levels` it
 //!    is**: one `score` question a post, `batch` posts a decision. A
 //!    post's score is where the answer falls among the levels: 0 at
 //!    the first, 1 at the last.
-//! 3. **`rank` asks its agent, of each pool of posts, which one**: one
-//!    `choice` question a pool, whose options are the pool's posts.
-//!    With no more posts than `pool`, there is one pool, and a post's
-//!    score is the probability it was given.
-//! 4. **With more, `rank` runs `rounds` rounds.** The first pools the
-//!    posts in the order they came; each later one sorts them by
+//! 3. **A `rank` asks its agent, of each pool of posts, which one**:
+//!    one `choice` question a pool, whose options are the pool's
+//!    posts. With no more posts than `pool`, there is one pool, and a
+//!    post's score is the probability it was given.
+//! 4. **With more, a `rank` runs `rounds` rounds.** The first pools
+//!    the posts in the order they came; each later one sorts them by
 //!    their score so far, best first, and pools neighbours. A post's
 //!    score in a round is the probability it was given, times how
 //!    many posts its pool had, divided by `pool`, so that an even
@@ -22,19 +22,37 @@
 //!    rounds.
 //! 5. **An answer is checked**, since the daemon checks none: one
 //!    that leaves a question out, or gives a number of probabilities
-//!    that is not the number of levels, fails the stage.
+//!    that is not the number of levels, fails its structured
+//!    decision.
 //! 6. **What passes:** `output_threshold` keeps posts at or above a
-//!    score, then `output_top` keeps the best few. After `score` and
-//!    `rank` the posts are in the order of their scores, best first.
+//!    score, then `output_top` keeps the best few. Where anybody was
+//!    asked, the posts are in the order of their scores, best first,
+//!    and as they came where two are the same.
+//! 7. **Each structured decision's scores are made shares**: divided
+//!    by their total, so that they add up to 1 over the posts,
+//!    whatever the decision asked and however many pools it had.
+//!    Where the total is nothing, every post has an equal share.
+//! 8. **A post's score is the mean of its shares, weighed by each
+//!    decision's `weight`, and then divided by the highest**, so that
+//!    the stage's best post is 1 however many posts there are.
+//! 9. **Agents that differ are asked at once. One agent is asked its
+//!    structured decisions one after another, in the order they are
+//!    written**: the first is answered whole, every batch or round of
+//!    it, before the second begins.
+//! 10. **A structured decision that fails is left out**, and the
+//!     stage says which and why: the others' weights make up the
+//!     whole. **Where every one fails, the stage fails**, and nothing
+//!     has come of it.
+
+use std::collections::HashMap;
 
 use base64::Engine as _;
-use crate::decisions::Whom;
 use diverge_sdk::shared::containers::structured_decisions::{ChoiceOption, Question};
 use rmcp::model::ContentBlock;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::psyops::{BATCH, POOL, ROUNDS, Stage, StageType, Top};
+use crate::psyops::{BATCH, DecisionType, POOL, ROUNDS, Stage, StructuredDecision, Top};
 use crate::state::State;
 use crate::x::model::Post;
 
@@ -47,6 +65,25 @@ pub struct Scored {
     pub score: f64,
 }
 
+/// A structured decision that failed: rule 10.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Failed {
+    /// Which of the stage's structured decisions, the first being 1.
+    pub structured_decision: usize,
+    /// Why.
+    pub why: String,
+}
+
+/// What a stage came to.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Staged {
+    /// The posts that passed, best first: rule 6.
+    pub passed: Vec<Scored>,
+    /// The structured decisions that failed, and were left out: rule
+    /// 10.
+    pub failed: Vec<Failed>,
+}
+
 /// A count, as a number to reckon with.
 fn real(count: usize) -> f64 {
     // Exact: a psyop has a few thousand posts at most.
@@ -55,13 +92,14 @@ fn real(count: usize) -> f64 {
     real
 }
 
-/// What an agent is shown of a post, as a stage says to show it.
-async fn shown(state: &State, stage: &Stage, post: &Post) -> Vec<ContentBlock> {
+/// What an agent is shown of a post, as its structured decision says
+/// to show it.
+async fn shown(state: &State, decision: &StructuredDecision, post: &Post) -> Vec<ContentBlock> {
     let mut text = String::new();
-    if stage.post_id {
+    if decision.post_id {
         text.push_str(&format!("Post {}, at {}\n", post.id, crate::deliver::address(&post.id)));
     }
-    if stage.author {
+    if decision.author {
         match (&post.author, &post.author_name) {
             (Some(handle), Some(name)) => text.push_str(&format!("@{handle} ({name}):\n")),
             (Some(handle), None) => text.push_str(&format!("@{handle}:\n")),
@@ -69,11 +107,11 @@ async fn shown(state: &State, stage: &Stage, post: &Post) -> Vec<ContentBlock> {
         }
     }
     text.push_str(&post.text);
-    if stage.metrics {
+    if decision.metrics {
         text.push_str(&format!("\n[{} likes, {} reposts, {} replies, {} quotes, {} views]", post.likes, post.reposts, post.replies, post.quotes, post.views));
     }
     let mut blocks = vec![ContentBlock::text(text)];
-    if stage.images {
+    if decision.images {
         // A picture, and of a video its still. One that cannot be
         // fetched is left out: it may be gone from X.
         for media in &post.media {
@@ -105,17 +143,16 @@ fn numbers(answer: &Value, name: &str) -> Option<Vec<f64>> {
 }
 
 /// Rule 2: the posts, each scored by which level it was said to be.
-async fn levelled(state: &State, stage: &Stage, agent: &Whom, posts: Vec<Post>) -> Result<Vec<Scored>, String> {
-    let levels = stage.levels.clone().unwrap_or_default();
-    let batch = usize::try_from(stage.batch.unwrap_or(BATCH)).unwrap_or(1).max(1);
-    let prompt = stage.instructions.clone().unwrap_or_default();
+async fn levelled(state: &State, decision: &StructuredDecision, posts: &[Post]) -> Result<Vec<Scored>, String> {
+    let levels = decision.levels.clone().unwrap_or_default();
+    let batch = usize::try_from(decision.batch.unwrap_or(BATCH)).unwrap_or(1).max(1);
     let mut scored = Vec::with_capacity(posts.len());
     for chunk in posts.chunks(batch) {
         let mut questions = Vec::with_capacity(chunk.len());
         for post in chunk {
-            questions.push(Question::Score { id: post.id.clone(), instructions: shown(state, stage, post).await, levels: levels.iter().map(|level| vec![ContentBlock::text(level.clone())]).collect() });
+            questions.push(Question::Score { id: post.id.clone(), instructions: shown(state, decision, post).await, levels: levels.iter().map(|level| vec![ContentBlock::text(level.clone())]).collect() });
         }
-        let answers = state.decisions.decide(&state.client, agent, vec![ContentBlock::text(prompt.clone())], questions).await?;
+        let answers = state.decisions.decide(&state.client, &decision.agent, vec![ContentBlock::text(decision.instructions.clone())], questions).await?;
         for post in chunk {
             // Rule 5.
             let answer = answers.get(&post.id).ok_or_else(|| format!("the agent answered the decision and left out the post {}", post.id))?;
@@ -133,16 +170,15 @@ async fn levelled(state: &State, stage: &Stage, agent: &Whom, posts: Vec<Post>) 
 
 /// Rules 3 and 4: the posts, each scored by how it was chosen among
 /// its pools.
-async fn rank(state: &State, stage: &Stage, agent: &Whom, posts: Vec<Post>) -> Result<Vec<Scored>, String> {
-    let pool = usize::try_from(stage.pool.unwrap_or(POOL)).unwrap_or(2).max(2);
-    let prompt = stage.instructions.clone().unwrap_or_default();
+async fn rank(state: &State, decision: &StructuredDecision, posts: &[Post]) -> Result<Vec<Scored>, String> {
+    let pool = usize::try_from(decision.pool.unwrap_or(POOL)).unwrap_or(2).max(2);
     // A post alone is chosen, whoever is asked.
     if posts.len() < 2 {
-        return Ok(posts.into_iter().map(|post| Scored { post, score: 1.0 }).collect());
+        return Ok(posts.iter().map(|post| Scored { post: post.clone(), score: 1.0 }).collect());
     }
-    let rounds = if posts.len() <= pool { 1 } else { usize::try_from(stage.rounds.unwrap_or(ROUNDS)).unwrap_or(1).max(1) };
+    let rounds = if posts.len() <= pool { 1 } else { usize::try_from(decision.rounds.unwrap_or(ROUNDS)).unwrap_or(1).max(1) };
     // Every post, with the sum of its rounds' scores.
-    let mut all: Vec<(Post, f64)> = posts.into_iter().map(|post| (post, 0.0)).collect();
+    let mut all: Vec<(Post, f64)> = posts.iter().map(|post| (post.clone(), 0.0)).collect();
     for round in 0..rounds {
         // Rule 4: like meets like.
         if round > 0 {
@@ -154,12 +190,12 @@ async fn rank(state: &State, stage: &Stage, agent: &Whom, posts: Vec<Post>) -> R
         for (index, size) in sizes.iter().enumerate() {
             let mut options = Vec::with_capacity(*size);
             for (post, _) in &all[start..start + size] {
-                options.push(ChoiceOption { value: post.id.clone(), description: Some(shown(state, stage, post).await) });
+                options.push(ChoiceOption { value: post.id.clone(), description: Some(shown(state, decision, post).await) });
             }
             questions.push(Question::Choice { id: index.to_string(), instructions: vec![ContentBlock::text("Which one?")], options });
             start += size;
         }
-        let answers = state.decisions.decide(&state.client, agent, vec![ContentBlock::text(prompt.clone())], questions).await?;
+        let answers = state.decisions.decide(&state.client, &decision.agent, vec![ContentBlock::text(decision.instructions.clone())], questions).await?;
         let mut start = 0;
         for (index, size) in sizes.iter().enumerate() {
             // Rule 5.
@@ -191,17 +227,89 @@ pub fn passing(mut scored: Vec<Scored>, threshold: Option<f64>, top: Option<Top>
     scored
 }
 
-/// Run a stage on `posts`: rules 1 to 6.
-pub async fn stage(state: &State, stage: &Stage, posts: Vec<Post>) -> Result<Vec<Scored>, String> {
-    let mut scored = match (stage.r#type, &stage.agent) {
-        (StageType::Score, Some(agent)) => levelled(state, stage, agent, posts).await?,
-        (StageType::Rank, Some(agent)) => rank(state, stage, agent, posts).await?,
-        // Rule 1.
-        _ => return Ok(passing(posts.into_iter().map(|post| Scored { post, score: 1.0 }).collect(), stage.output_threshold, stage.output_top)),
+/// What one structured decision scored each post, by the post's id.
+type Scores = HashMap<String, f64>;
+
+/// One structured decision's scores of `posts`, by post: rules 2 to 5.
+async fn decided(state: &State, decision: &StructuredDecision, posts: &[Post]) -> Result<Scores, String> {
+    let scored = match decision.r#type {
+        DecisionType::Score => levelled(state, decision, posts).await?,
+        DecisionType::Rank => rank(state, decision, posts).await?,
     };
+    Ok(scored.into_iter().map(|scored| (scored.post.id, scored.score)).collect())
+}
+
+/// The score of each of `posts`, in their order, from what each
+/// structured decision that answered scored them and its weight:
+/// rules 7 and 8. `answered` is never empty.
+pub fn combined(posts: &[Post], answered: &[(f64, Scores)]) -> Vec<f64> {
+    let mut scores = vec![0.0; posts.len()];
+    let weights: f64 = answered.iter().map(|(weight, _)| weight).sum();
+    for (weight, scored) in answered {
+        let of = |post: &Post| scored.get(&post.id).copied().unwrap_or(0.0).max(0.0);
+        // Rule 7.
+        let total: f64 = posts.iter().map(of).sum();
+        for (score, post) in scores.iter_mut().zip(posts) {
+            let share = if total > 0.0 { of(post) / total } else { 1.0 / real(posts.len()) };
+            *score += share * weight / weights;
+        }
+    }
+    // Rule 8: every decision's shares add up to 1, so the highest is more than nothing.
+    let highest = scores.iter().copied().fold(0.0, f64::max);
+    if highest > 0.0 {
+        for score in &mut scores {
+            *score = (*score / highest).clamp(0.0, 1.0);
+        }
+    }
+    scores
+}
+
+/// Run a stage on `posts`: rules 1 to 10.
+pub async fn stage(state: &State, stage: &Stage, posts: Vec<Post>) -> Result<Staged, String> {
+    let decisions = &stage.structured_decisions;
+    // Rule 1.
+    if decisions.is_empty() || posts.is_empty() {
+        return Ok(Staged { passed: passing(posts.into_iter().map(|post| Scored { post, score: 1.0 }).collect(), stage.output_threshold, stage.output_top), failed: Vec::new() });
+    }
+    // Rule 9: the decisions of each agent, in the order written.
+    let mut agents: Vec<(String, Vec<usize>)> = Vec::new();
+    for (place, decision) in decisions.iter().enumerate() {
+        let agent = serde_json::to_string(&decision.agent).unwrap_or_default();
+        match agents.iter_mut().find(|(known, _)| *known == agent) {
+            Some((_, theirs)) => theirs.push(place),
+            None => agents.push((agent, vec![place])),
+        }
+    }
+    let posts_of = &posts;
+    let asked = agents.iter().map(|(_, theirs)| async move {
+        let mut answers = Vec::with_capacity(theirs.len());
+        for place in theirs {
+            answers.push((*place, decided(state, &decisions[*place], posts_of).await));
+        }
+        answers
+    });
+    let mut answers: Vec<(usize, Result<Scores, String>)> = futures_util::future::join_all(asked).await.into_iter().flatten().collect();
+    answers.sort_by_key(|(place, _)| *place);
+    // Rule 10.
+    let (mut answered, mut failed) = (Vec::new(), Vec::new());
+    for (place, answer) in answers {
+        match answer {
+            Ok(scored) => answered.push((decisions[place].weight, scored)),
+            Err(why) => failed.push(Failed { structured_decision: place + 1, why }),
+        }
+    }
+    if answered.is_empty() {
+        let whys: Vec<String> = failed.iter().map(|failed| format!("structured decision {}: {}", failed.structured_decision, failed.why)).collect();
+        return Err(match decisions.len() {
+            1 => failed.into_iter().next().map(|failed| failed.why).unwrap_or_default(),
+            all => format!("every one of its {all} structured decisions failed. {}", whys.join(". ")),
+        });
+    }
+    let scores = combined(&posts, &answered);
+    let mut scored: Vec<Scored> = posts.into_iter().zip(scores).map(|(post, score)| Scored { post, score }).collect();
     // Rule 6: best first, and as they came where scores are the same.
     scored.sort_by(|a, b| b.score.total_cmp(&a.score));
-    Ok(passing(scored, stage.output_threshold, stage.output_top))
+    Ok(Staged { passed: passing(scored, stage.output_threshold, stage.output_top), failed })
 }
 
 /// How a test's agent answers: every `score` question with all its
@@ -248,8 +356,35 @@ mod tests {
         serde_json::from_value(value).expect("a stage")
     }
 
+    /// A structured decision of the weight 1 that asks the agent
+    /// `aa11`, and differs from that by `with`.
+    fn asking(with: Value) -> Value {
+        let mut decision = json!({ "weight": 1, "agent": { "template": "aa11", "index": 0 }, "instructions": "How good?" });
+        decision.as_object_mut().expect("an object").extend(with.as_object().expect("an object").clone());
+        decision
+    }
+
+    /// A stage of one structured decision.
+    fn one(with: Value) -> Stage {
+        a(json!({ "structured_decisions": [asking(with)] }))
+    }
+
     fn ids(scored: &[Scored]) -> Vec<(&str, f64)> {
         scored.iter().map(|scored| (scored.post.id.as_str(), (scored.score * 1000.0).round() / 1000.0)).collect()
+    }
+
+    /// The prompts of the decisions put so far, in order.
+    fn prompts(fake: &crate::decisions::fake::Fake) -> Vec<String> {
+        fake.put.lock().expect("the fake").iter().map(|put| put.1[0].as_text().expect("text").text.clone()).collect()
+    }
+
+    /// An agent that answers as `inner` does, and refuses a decision
+    /// one of whose levels is `boom`.
+    fn refusing(inner: crate::decisions::fake::Decider) -> crate::decisions::fake::Decider {
+        std::sync::Arc::new(move |questions: &[Question]| {
+            let boom = questions.iter().any(|question| matches!(question, Question::Score { levels, .. } if levels.iter().any(|level| level[0].as_text().is_some_and(|text| text.text == "boom"))));
+            if boom { Err("the agent would not answer".to_string()) } else { inner(questions) }
+        })
     }
 
     #[test]
@@ -270,18 +405,49 @@ mod tests {
     }
 
     #[test]
+    fn scores_are_made_shares_weighed_and_set_against_the_best() {
+        let posts = posts(&["a", "b", "c"]);
+        let of = |scores: [f64; 3]| -> HashMap<String, f64> { ["a", "b", "c"].iter().map(ToString::to_string).zip(scores).collect() };
+        let rounded = |scores: Vec<f64>| scores.into_iter().map(|score| (score * 1000.0).round() / 1000.0).collect::<Vec<_>>();
+        // Rule 7: shares of the total, whatever the total is: a rank of three pools adds up to 3.
+        assert_eq!(rounded(combined(&posts, &[(1.0, of([0.3, 0.9, 1.8]))])), [0.167, 0.5, 1.0]);
+        assert_eq!(rounded(combined(&posts, &[(1.0, of([0.1, 0.3, 0.6]))])), [0.167, 0.5, 1.0]);
+        // Rule 8: of the weights 2 and 1. `a` has (2 x 0.2 + 1 x 1) / 3, `b` 0.4 / 3 and `c` 1.2 / 3; the best is 1.
+        let two = [(2.0, of([0.2, 0.2, 0.6])), (1.0, of([1.0, 0.0, 0.0]))];
+        assert_eq!(rounded(combined(&posts, &two)), [1.0, 0.286, 0.857]);
+        // Only the proportions between weights count.
+        assert_eq!(combined(&posts, &[(4.0, of([0.2, 0.2, 0.6])), (2.0, of([1.0, 0.0, 0.0]))]), combined(&posts, &two));
+        // Rule 7: a decision that scored every post nothing, or every post alike, says nothing of their order.
+        assert_eq!(rounded(combined(&posts, &[(1.0, of([0.0, 0.0, 0.0]))])), [1.0, 1.0, 1.0]);
+        assert_eq!(rounded(combined(&posts, &[(1.0, of([0.4, 0.4, 0.4]))])), [1.0, 1.0, 1.0]);
+        for nothing in [of([0.0, 0.0, 0.0]), of([0.7, 0.7, 0.7])] {
+            let beside = rounded(combined(&posts, &[(1.0, of([0.1, 0.3, 0.6])), (5.0, nothing)]));
+            assert!(beside[0] < beside[1] && beside[1] < beside[2] && beside[2] == 1.0, "{beside:?}");
+        }
+        // Scores that barely differ stay nearly alike: nothing is stretched.
+        assert_eq!(rounded(combined(&posts, &[(1.0, of([0.50, 0.51, 0.52]))])), [0.962, 0.981, 1.0]);
+        // The best is 1 however many posts there are.
+        let many: Vec<Post> = (0..200).map(|id| serde_json::from_value(json!({ "id": id.to_string(), "text": "t" })).expect("a post")).collect();
+        let scored: HashMap<String, f64> = (0..200).map(|id| (id.to_string(), f64::from(id + 1) / 200.0)).collect();
+        let all = combined(&many, &[(1.0, scored)]);
+        assert_eq!((all[199], all.iter().all(|score| (0.0..=1.0).contains(score))), (1.0, true));
+    }
+
+    #[test]
     fn a_stage_scores_its_posts_and_keeps_what_passes() {
         block_on(async {
             let Some((state, _x)) = faked("rank").await else { return };
             let fake = state.decisions_fake();
-            // Rule 1.
-            let bare = stage(&state, &a(json!({ "type": "bare", "output_top": { "type": "fixed", "value": 2 } })), posts(&["a", "b", "c"])).await.expect("staged");
-            assert_eq!((ids(&bare), fake.count()), (vec![("a", 1.0), ("b", 1.0)], 0));
+            // Rule 1: a stage with no structured decision.
+            let bare = stage(&state, &a(json!({ "output_top": { "type": "fixed", "value": 2 } })), posts(&["a", "b", "c"])).await.expect("staged");
+            assert_eq!((ids(&bare.passed), bare.failed.len(), fake.count()), (vec![("a", 1.0), ("b", 1.0)], 0, 0));
             // Rule 2: `a` is the first of four levels, `b` the last, `c` the third; two posts a decision.
             *fake.decider.lock().expect("the fake") = Some(deciding(|id| match id { "a" => 0, "b" => 3, _ => 2 }, |_| 1.0));
-            let scoring = a(json!({ "type": "score", "agent": { "template": "aa11", "index": 0 }, "instructions": "How good?", "levels": ["bad", "fair", "good", "great"], "batch": 2, "author": true, "metrics": true, "output_threshold": 0.5 }));
+            let mut scoring = one(json!({ "type": "score", "levels": ["bad", "fair", "good", "great"], "batch": 2, "author": true, "metrics": true }));
+            scoring.output_threshold = Some(0.5);
             let given = stage(&state, &scoring, posts(&["a", "b", "c"])).await.expect("staged");
-            assert_eq!(ids(&given), [("b", 1.0), ("c", 0.667)]);
+            // Rule 8: the best is 1, and `c`, two thirds of the way up the levels, is two thirds of the best.
+            assert_eq!(ids(&given.passed), [("b", 1.0), ("c", 0.667)]);
             let put = fake.put.lock().expect("the fake").clone();
             assert_eq!((put.len(), put[0].2.len(), put[1].2.len()), (2, 2, 1));
             assert_eq!((serde_json::to_value(&put[0].0).expect("JSON"), put[0].1[0].as_text().expect("text").text.as_str()), (json!({ "template": "aa11", "index": 0 }), "How good?"));
@@ -290,22 +456,98 @@ mod tests {
             // With `post_id`, a post begins with its id and where it is at X; a post whose author was not read is shown without one.
             let mut unsigned = posts(&["77"]);
             unsigned[0].author = None;
-            let located = a(json!({ "type": "score", "agent": { "template": "aa11", "index": 0 }, "instructions": "How good?", "levels": ["bad", "good"], "post_id": true, "author": true }));
-            stage(&state, &located, unsigned).await.expect("staged");
+            stage(&state, &one(json!({ "type": "score", "levels": ["bad", "good"], "post_id": true, "author": true })), unsigned).await.expect("staged");
             let last = fake.put.lock().expect("the fake").last().expect("a decision").2.clone();
             let Question::Score { instructions, .. } = &last[0] else { panic!("a score") };
             assert_eq!(instructions[0].as_text().expect("text").text.as_str(), "Post 77, at https://x.com/i/web/status/77\npost 77");
-            // Rule 3: one pool, each post as it was chosen: 1, 2 and 3 parts of 6.
+            // Rule 3: one pool, each post as it was chosen, 1, 2 and 3 parts of 6: a third, two thirds and all of the best's.
             *fake.decider.lock().expect("the fake") = Some(deciding(|_| 0, |id| match id { "a" => 1.0, "b" => 2.0, _ => 3.0 }));
-            let rank = a(json!({ "type": "rank", "agent": { "template": "aa11", "index": 0 }, "instructions": "Which?", "output_top": { "type": "fixed", "value": 2 } }));
+            let mut rank = one(json!({ "type": "rank", "instructions": "Which?" }));
+            rank.output_top = Some(Top::Fixed { value: 2 });
             let ranked = stage(&state, &rank, posts(&["a", "b", "c"])).await.expect("staged");
-            assert_eq!(ids(&ranked), [("c", 0.5), ("b", 0.333)]);
+            assert_eq!(ids(&ranked.passed), [("c", 1.0), ("b", 0.667)]);
             let last = fake.put.lock().expect("the fake").last().expect("a decision").2.clone();
             let Question::Choice { options, .. } = &last[0] else { panic!("a choice") };
             assert_eq!((last.len(), options.iter().map(|option| option.value.as_str()).collect::<Vec<_>>(), options[0].description.as_ref().expect("the post")[0].as_text().expect("text").text.as_str()), (1, vec!["a", "b", "c"], "post a"));
-            // A post alone is chosen, and nobody is asked.
+            // A post alone is chosen, and nobody is asked; and of no posts, nobody is asked anything.
             let before = fake.count();
-            assert_eq!((ids(&stage(&state, &rank, posts(&["a"])).await.expect("staged")), fake.count()), (vec![("a", 1.0)], before));
+            assert_eq!((ids(&stage(&state, &rank, posts(&["a"])).await.expect("staged").passed), fake.count()), (vec![("a", 1.0)], before));
+            assert_eq!((stage(&state, &scoring, Vec::new()).await.expect("staged").passed.len(), fake.count()), (0, before));
+        });
+    }
+
+    #[test]
+    fn the_structured_decisions_of_a_stage_are_weighed_together() {
+        block_on(async {
+            let Some((state, _x)) = faked("rank_wide").await else { return };
+            let fake = state.decisions_fake();
+            // The score puts `a` at the first of four levels, `b` at the last and `c` at the third: shares 0, 0.6 and 0.4.
+            // The rank gives `a` three parts of five, and `b` and `c` one each: shares 0.6, 0.2 and 0.2.
+            *fake.decider.lock().expect("the fake") = Some(deciding(|id| match id { "a" => 0, "b" => 3, _ => 2 }, |id| if id == "a" { 3.0 } else { 1.0 }));
+            let wide = a(json!({ "structured_decisions": [
+                asking(json!({ "type": "score", "weight": 2, "instructions": "How good?", "levels": ["bad", "fair", "good", "great"] })),
+                asking(json!({ "type": "rank", "weight": 1, "agent": { "template": "bb22", "index": 3 }, "instructions": "Which?" }))
+            ] }));
+            let staged = stage(&state, &wide, posts(&["a", "b", "c"])).await.expect("staged");
+            // Rule 8: `a` has (2 x 0 + 0.6) / 3, `b` (2 x 0.6 + 0.2) / 3 and `c` (2 x 0.4 + 0.2) / 3; `b` is the best, and is 1.
+            assert_eq!((ids(&staged.passed), staged.failed.len()), (vec![("b", 1.0), ("c", 0.714), ("a", 0.429)], 0));
+            // Rule 9: agents that differ are both asked.
+            let asked: Vec<Value> = fake.put.lock().expect("the fake").iter().map(|put| serde_json::to_value(&put.0).expect("JSON")).collect();
+            assert!(asked.len() == 2 && asked.contains(&json!({ "template": "aa11", "index": 0 })) && asked.contains(&json!({ "template": "bb22", "index": 3 })), "{asked:?}");
+            // With the weights the other way, the rank's choice is the best.
+            let other = a(json!({ "structured_decisions": [
+                asking(json!({ "type": "score", "weight": 1, "levels": ["bad", "fair", "good", "great"] })),
+                asking(json!({ "type": "rank", "weight": 9, "agent": { "template": "bb22", "index": 3 }, "instructions": "Which?" }))
+            ] }));
+            assert_eq!(stage(&state, &other, posts(&["a", "b", "c"])).await.expect("staged").passed[0].post.id, "a");
+        });
+    }
+
+    #[test]
+    fn one_agent_is_asked_its_decisions_in_the_order_written() {
+        block_on(async {
+            let Some((state, _x)) = faked("rank_order").await else { return };
+            let fake = state.decisions_fake();
+            *fake.decider.lock().expect("the fake") = Some(deciding(|_| 1, |_| 1.0));
+            let levels = json!(["bad", "good"]);
+            // Rule 9: three of one agent, one post a decision, and one of another between them.
+            let it = a(json!({ "structured_decisions": [
+                asking(json!({ "type": "score", "instructions": "first", "levels": levels, "batch": 1 })),
+                asking(json!({ "type": "score", "instructions": "elsewhere", "levels": levels, "agent": { "template": "bb22", "index": 0 } })),
+                asking(json!({ "type": "rank", "instructions": "second" })),
+                asking(json!({ "type": "score", "instructions": "third", "levels": levels, "batch": 1 }))
+            ] }));
+            for _ in 0..5 {
+                fake.put.lock().expect("the fake").clear();
+                stage(&state, &it, posts(&["a", "b"])).await.expect("staged");
+                let theirs: Vec<String> = prompts(&fake).into_iter().filter(|prompt| prompt != "elsewhere").collect();
+                // The first is answered whole, both its batches, before the second begins.
+                assert_eq!(theirs, ["first", "first", "second", "third", "third"]);
+                assert_eq!(prompts(&fake).iter().filter(|prompt| *prompt == "elsewhere").count(), 1);
+            }
+        });
+    }
+
+    #[test]
+    fn a_structured_decision_that_fails_is_left_out_and_all_failing_fails_the_stage() {
+        block_on(async {
+            let Some((state, _x)) = faked("rank_failed").await else { return };
+            let fake = state.decisions_fake();
+            *fake.decider.lock().expect("the fake") = Some(refusing(deciding(|id| usize::from(id == "b"), |_| 1.0)));
+            let good = || asking(json!({ "type": "score", "weight": 1, "levels": ["bad", "good"] }));
+            let bad = |weight: u64| asking(json!({ "type": "score", "weight": weight, "instructions": "Explode?", "levels": ["boom", "calm"], "agent": { "template": "bb22", "index": 0 } }));
+            // Rule 10: the second fails. The first decides alone, whatever the second's weight was.
+            let staged = stage(&state, &a(json!({ "structured_decisions": [good(), bad(50)] })), posts(&["a", "b"])).await.expect("staged");
+            assert_eq!(ids(&staged.passed), [("b", 1.0), ("a", 0.0)]);
+            assert_eq!(staged.failed, [Failed { structured_decision: 2, why: "the agent would not answer".to_string() }]);
+            // The place is the decision's own, whichever failed.
+            let staged = stage(&state, &a(json!({ "structured_decisions": [bad(1), good(), bad(1)] })), posts(&["a", "b"])).await.expect("staged");
+            assert_eq!((ids(&staged.passed), staged.failed.iter().map(|failed| failed.structured_decision).collect::<Vec<_>>()), (vec![("b", 1.0), ("a", 0.0)], vec![1, 3]));
+            // Every one fails: the stage does, and says why each did.
+            let why = stage(&state, &a(json!({ "structured_decisions": [bad(1), bad(2)] })), posts(&["a", "b"])).await.expect_err("all failed");
+            assert_eq!(why, "every one of its 2 structured decisions failed. structured decision 1: the agent would not answer. structured decision 2: the agent would not answer");
+            // One alone that fails says its own reason.
+            assert_eq!(stage(&state, &a(json!({ "structured_decisions": [bad(1)] })), posts(&["a", "b"])).await.expect_err("failed"), "the agent would not answer");
         });
     }
 
@@ -317,8 +559,8 @@ mod tests {
             // Five posts, pools of two, two rounds; `e` is worth the most and `a` the least.
             let worth = |id: &str| match id { "a" => 1.0, "b" => 2.0, "c" => 3.0, "d" => 4.0, _ => 6.0 };
             *fake.decider.lock().expect("the fake") = Some(deciding(|_| 0, worth));
-            let rank = a(json!({ "type": "rank", "agent": { "template": "aa11", "index": 0 }, "instructions": "Which?", "pool": 2, "rounds": 2 }));
-            let ranked = stage(&state, &rank, posts(&["a", "b", "c", "d", "e"])).await.expect("staged");
+            let rank = one(json!({ "type": "rank", "instructions": "Which?", "pool": 2, "rounds": 2 }));
+            let ranked = stage(&state, &rank, posts(&["a", "b", "c", "d", "e"])).await.expect("staged").passed;
             let put = fake.put.lock().expect("the fake").clone();
             let pooled = |round: usize| put[round].2.iter().map(|question| match question { Question::Choice { options, .. } => options.iter().map(|option| option.value.as_str()).collect::<Vec<_>>().join(""), _ => String::new() }).collect::<Vec<_>>();
             // Rule 4: as they came, with none alone. `a` has 1/3 and `b` 2/3; of the
@@ -327,17 +569,18 @@ mod tests {
             // Then by score so far, so that like meets like.
             assert_eq!(pooled(1), ["eb", "dca"]);
             assert_eq!(ranked.iter().map(|scored| scored.post.id.as_str()).collect::<Vec<_>>(), ["e", "d", "b", "c", "a"]);
-            assert!(ranked.iter().all(|scored| (0.0..=1.0).contains(&scored.score)));
+            // Rule 8: the best is 1.
+            assert!(ranked[0].score == 1.0 && ranked.iter().all(|scored| (0.0..=1.0).contains(&scored.score)));
         });
     }
 
     #[test]
-    fn an_answer_that_is_not_whole_fails_the_stage() {
+    fn an_answer_that_is_not_whole_fails_its_structured_decision() {
         block_on(async {
             let Some((state, _x)) = faked("rank_fail").await else { return };
             let fake = state.decisions_fake();
-            let scoring = a(json!({ "type": "score", "agent": { "template": "aa11", "index": 0 }, "instructions": "How good?", "levels": ["bad", "good"] }));
-            let rank = a(json!({ "type": "rank", "agent": { "template": "aa11", "index": 0 }, "instructions": "Which?" }));
+            let scoring = one(json!({ "type": "score", "levels": ["bad", "good"] }));
+            let rank = one(json!({ "type": "rank", "instructions": "Which?" }));
             // Rule 5, and an agent that cannot be asked.
             assert!(stage(&state, &scoring, posts(&["a"])).await.expect_err("no decider").contains("answers no structured decisions"));
             let answering = |answers: Value| -> crate::decisions::fake::Decider { std::sync::Arc::new(move |_: &[Question]| Ok(serde_json::from_value(answers.clone()).expect("answers"))) };
@@ -348,9 +591,9 @@ mod tests {
             *fake.decider.lock().expect("the fake") = Some(answering(json!({ "a": { "noul": 0.5 } })));
             assert!(stage(&state, &scoring, posts(&["a"])).await.expect_err("no score").contains("is no score"));
             assert!(stage(&state, &rank, posts(&["a", "b"])).await.expect_err("no pool").contains("left out pool 0"));
-            // A score the log did not reckon is reckoned here.
-            *fake.decider.lock().expect("the fake") = Some(answering(json!({ "a": { "probabilities": [0.25, 0.75] } })));
-            assert_eq!(ids(&stage(&state, &scoring, posts(&["a"])).await.expect("staged")), [("a", 0.75)]);
+            // A score the log did not reckon is reckoned here: 0.75 and 0.5, so the second is two thirds of the best.
+            *fake.decider.lock().expect("the fake") = Some(answering(json!({ "a": { "probabilities": [0.25, 0.75] }, "b": { "probabilities": [0.5, 0.5] } })));
+            assert_eq!(ids(&stage(&state, &scoring, posts(&["a", "b"])).await.expect("staged").passed), [("a", 1.0), ("b", 0.667)]);
         });
     }
 }

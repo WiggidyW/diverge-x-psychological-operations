@@ -410,7 +410,7 @@ mod tests {
             let Some((state, fake)) = faked("gather_authors").await else { return };
             seed(&state, true, Some(at(172_800))).await;
             let ready = credentials::ready(&state, at(0)).await.expect("ready");
-            let stage = |author: bool| json!({ "type": "score", "agent": { "template": "aa11", "index": 0 }, "instructions": "?", "levels": ["no", "yes"], "author": author });
+            let stage = |author: bool| json!({ "structured_decisions": [{ "type": "score", "weight": 1, "agent": { "template": "aa11", "index": 0 }, "instructions": "?", "levels": ["no", "yes"], "author": author }] });
             // Rule 11: the authors of what was kept, each once, after the posts.
             let it = psyop(json!({ "sources": [{ "type": "timeline", "max_posts": 10, "filter": { "min_likes": 1 } }], "stages": [stage(false), stage(true)] }));
             fake.answer(200, answered(&[("1", "7", "a", 5), ("2", "8", "b", 0), ("3", "7", "c", 2), ("4", "9", "d", 3)], None));

@@ -81,6 +81,21 @@ pub struct Progress {
     /// Why the gather ended early, where it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped: Option<String>,
+    /// The structured decisions that failed in the stages so far, and
+    /// were left out of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed: Vec<FailedAt>,
+}
+
+/// A structured decision that failed, and the stage it was of.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FailedAt {
+    /// The stage, the first being 1.
+    pub stage: usize,
+    /// Which of the stage's structured decisions, the first being 1.
+    pub structured_decision: usize,
+    /// Why.
+    pub why: String,
 }
 
 /// What stops a step in progress: rule 7.
@@ -166,6 +181,9 @@ async fn delivered(instance: &PgPool, kept: &Kept, progress: &Progress, now: Dat
     if let Some(stopped) = &progress.stopped {
         outcome["gathering_stopped"] = json!(stopped);
     }
+    if !progress.failed.is_empty() {
+        outcome["failed"] = json!(progress.failed);
+    }
     ended(instance, &kept.name, &outcome, now).await?;
     outcome["in_queue"] = json!(queue::count(instance).await?);
     Ok(outcome)
@@ -227,7 +245,7 @@ pub async fn gather(state: &State, name: &str, timeout: Duration, now: DateTime<
             return Err(format!("the psyop `{name}` gathered nothing: {why}"));
         }
     };
-    let progress = Progress { stage: 0, gathered: gathered.posts.len(), posts: gathered.posts.into_iter().map(|post| Scored { post, score: 1.0 }).collect(), passed: Vec::new(), cost: gathered.cost, stopped: gathered.stopped };
+    let progress = Progress { stage: 0, gathered: gathered.posts.len(), posts: gathered.posts.into_iter().map(|post| Scored { post, score: 1.0 }).collect(), passed: Vec::new(), cost: gathered.cost, stopped: gathered.stopped, failed: Vec::new() };
     // Rule 5: with no stage, the gather is the last step.
     if stages == 0 {
         let mut outcome = delivered(instance, &kept, &progress, now).await?;
@@ -274,8 +292,8 @@ pub async fn stage(state: &State, name: &str, number: u64, now: DateTime<Utc>) -
         ran = rank::stage(state, &kept.psyop.stages[progress.stage], posts) => ran,
         () = running.stop.asked() => Err("the run was cancelled".to_string()),
     };
-    let passed = match ran {
-        Ok(passed) => passed,
+    let rank::Staged { passed, failed } = match ran {
+        Ok(staged) => staged,
         // Rule 4.
         Err(why) => {
             ended(instance, name, &json!({ "ended": "failed", "step": "stage", "stage": number, "why": why }), now).await?;
@@ -285,7 +303,12 @@ pub async fn stage(state: &State, name: &str, number: u64, now: DateTime<Utc>) -
     progress.passed.push(passed.len());
     progress.posts = passed;
     progress.stage = wanted;
+    // What failed of this stage is said with it, and kept for the run's outcome.
+    progress.failed.extend(failed.iter().map(|failed| FailedAt { stage: wanted, structured_decision: failed.structured_decision, why: failed.why.clone() }));
     let mut outcome = json!({ "name": name, "stage": number, "of": stages, "given": given, "passed": progress.posts.len() });
+    if !failed.is_empty() {
+        outcome["failed"] = json!(failed);
+    }
     if wanted == stages {
         // Rule 5.
         let ending = delivered(instance, &kept, &progress, now).await?;
@@ -361,8 +384,8 @@ mod tests {
         psyop(json!({
             "sources": [{ "type": "timeline", "max_posts": 10 }],
             "stages": [
-                { "type": "score", "agent": { "template": "aa11", "index": 0 }, "instructions": "How good?", "levels": ["bad", "fair", "good"], "output_threshold": 0.5 },
-                { "type": "rank", "agent": { "template": "aa11", "index": 0 }, "instructions": "Which?", "output_top": { "type": "fixed", "value": 2 } }
+                { "structured_decisions": [{ "type": "score", "weight": 1, "agent": { "template": "aa11", "index": 0 }, "instructions": "How good?", "levels": ["bad", "fair", "good"] }], "output_threshold": 0.5 },
+                { "structured_decisions": [{ "type": "rank", "weight": 1, "agent": { "template": "aa11", "index": 0 }, "instructions": "Which?" }], "output_top": { "type": "fixed", "value": 2 } }
             ],
             "message": "Worth a reply."
         }))
@@ -401,7 +424,8 @@ mod tests {
             assert!(stage(&state, "eth", 1, at(3)).await.expect_err("ran").contains("stage 1 of the psyop `eth` has run already in this run: the next step is stage 2 of 2"));
             // Rule 5: the last stage delivers.
             assert_eq!(stage(&state, "eth", 2, at(4)).await, Ok(json!({ "name": "eth", "stage": 2, "of": 2, "given": 3, "passed": 2, "ended": "delivered", "queued": 2, "in_queue": 2, "cost": 0.02 })));
-            assert_eq!(queued(&state).await, [("4".to_string(), 0.5), ("3".to_string(), 0.3)]);
+            // Chosen 5, 3 and 2 parts of 10: the best is 1, and the next three fifths of it.
+            assert_eq!(queued(&state).await, [("4".to_string(), 1.0), ("3".to_string(), 0.6)]);
             // Rule 6: nothing of the run is kept, and the next begins with a gather.
             let got = psyops::get(&state, "eth").await.expect("a psyop");
             assert_eq!((got.get("progress"), got["last_outcome"]["ended"].clone(), got["last_outcome"]["passed"].clone(), got["last_ran"].clone()), (None, json!("delivered"), json!([3, 2]), json!("2027-01-15T08:00:04Z")));
@@ -412,6 +436,45 @@ mod tests {
             stage(&state, "eth", 1, at(1001)).await.expect("staged");
             let last = stage(&state, "eth", 2, at(1002)).await.expect("staged");
             assert_eq!((last["queued"].clone(), last["in_queue"].clone()), (json!(1), json!(3)));
+        });
+    }
+
+    #[test]
+    fn a_stage_says_which_of_its_structured_decisions_failed_and_fails_where_all_did() {
+        use diverge_sdk::shared::containers::structured_decisions::Question;
+        block_on(async {
+            let Some((state, x)) = faked("run_wide").await else { return };
+            seed(&state, true, Some(at(172_800))).await;
+            let fake = state.decisions_fake();
+            fake.structured_decision_agents.lock().expect("the fake").push(judge());
+            let asking = |levels: [&str; 2], weight: u64| json!({ "type": "score", "weight": weight, "agent": { "template": "aa11", "index": 0 }, "instructions": "How good?", "levels": levels });
+            // The first stage has one that answers and one that will not; the second has two that will not.
+            psyops::set(&state, "wide", psyop(json!({ "sources": [{ "type": "timeline", "max_posts": 10 }], "stages": [
+                { "structured_decisions": [asking(["bad", "good"], 1), asking(["boom", "calm"], 3)], "output_threshold": 0.5 },
+                { "structured_decisions": [asking(["boom", "calm"], 1), asking(["boom", "quiet"], 1)] }
+            ] })), at(0)).await.expect("set");
+            // An agent that puts `2` at the higher level, and refuses a decision one of whose levels is `boom`.
+            let answering = deciding(|id| usize::from(id == "2"), |_| 1.0);
+            let refusing: crate::decisions::fake::Decider = Arc::new(move |questions: &[Question]| {
+                let boom = questions.iter().any(|question| matches!(question, Question::Score { levels, .. } if levels.iter().any(|level| level[0].as_text().is_some_and(|text| text.text == "boom"))));
+                if boom { Err("the agent would not answer".to_string()) } else { answering(questions) }
+            });
+            *fake.decider.lock().expect("the fake") = Some(refusing);
+            x.answer(200, answered(&[("1", "7", "a", 0), ("2", "7", "b", 0)], None));
+            gather(&state, "wide", HOUR, at(0)).await.expect("gathered");
+            // One failed and one answered: the stage ran on the one, and says of the other.
+            let failed = json!([{ "structured_decision": 2, "why": "the agent would not answer" }]);
+            assert_eq!(stage(&state, "wide", 1, at(1)).await, Ok(json!({ "name": "wide", "stage": 1, "of": 2, "given": 2, "passed": 1, "failed": failed, "next": { "stage": 2, "of": 2 } })));
+            // Both failed: the stage did, with each one's reason, and is still the next step.
+            let why = stage(&state, "wide", 2, at(2)).await.expect_err("all failed");
+            assert!(why.contains("stage 2 of 2 of the psyop `wide` failed, of 1 posts: every one of its 2 structured decisions failed. structured decision 1: the agent would not answer. structured decision 2: the agent would not answer") && why.contains("it is still the next step"), "{why}");
+            let got = psyops::get(&state, "wide").await.expect("a psyop");
+            assert_eq!((got["progress"]["next"].clone(), got["progress"]["posts"].clone(), queued(&state).await.len()), (json!({ "stage": 2, "of": 2 }), json!(1), 0));
+            // Run again with an agent that answers, it passes, and the run's outcome keeps what failed on the way.
+            *fake.decider.lock().expect("the fake") = Some(deciding(|_| 1, |_| 1.0));
+            let last = stage(&state, "wide", 2, at(3)).await.expect("staged");
+            assert_eq!((last["passed"].clone(), last["queued"].clone(), last.get("failed")), (json!(1), json!(1), None));
+            assert_eq!(psyops::get(&state, "wide").await.expect("a psyop")["last_outcome"]["failed"], json!([{ "stage": 1, "structured_decision": 2, "why": "the agent would not answer" }]));
         });
     }
 
