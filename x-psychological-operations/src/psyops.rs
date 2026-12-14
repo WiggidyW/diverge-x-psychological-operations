@@ -39,8 +39,8 @@ pub const MOST_POSTS: u64 = 500;
 /// How many sources a psyop has at most.
 pub const SOURCES: usize = 10;
 /// How many stages a psyop has at most.
-pub const STAGES: usize = 5;
-/// How many posts a `rate` stage asks of in one decision, where it
+pub const STAGES: usize = 255;
+/// How many posts a `score` stage asks of in one decision, where it
 /// does not say.
 pub const BATCH: u64 = 20;
 /// How many posts a `rank` stage puts in one pool, where it does not
@@ -148,7 +148,7 @@ pub enum StageType {
     /// It asks nobody, and scores every post 1.
     Bare,
     /// It asks its agent, of each post, which of `levels` it is.
-    Rate,
+    Score,
     /// It asks its agent, of each pool of posts, which one.
     Rank,
 }
@@ -174,22 +174,22 @@ pub enum Top {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Stage {
-    /// What it is: `bare`, `rate` or `rank`.
+    /// What it is: `bare`, `score` or `rank`.
     pub r#type: StageType,
     /// The agent it asks, as `{"template": …, "index": …}`, with its
     /// `relay` where it is on another daemon: one that
     /// `list_structured_decision_agents` answers, named as it is
-    /// there. `rate` and `rank` have one, and `bare` has none.
+    /// there. `score` and `rank` have one, and `bare` has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<Whom>,
-    /// What the agent is asked. `rate` and `rank` have one.
+    /// What the agent is asked. `score` and `rank` have one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions: Option<String>,
-    /// What a `rate` stage rates a post as, from the least to the
+    /// What a `score` stage scores a post as, from the least to the
     /// most: 2 at least.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub levels: Option<Vec<String>>,
-    /// How many posts a `rate` stage asks of in one decision: 1 to 50.
+    /// How many posts a `score` stage asks of in one decision: 1 to 50.
     /// Absent, 20.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub batch: Option<u64>,
@@ -237,7 +237,7 @@ pub struct Psyop {
     /// `oldest`, `likes`, `reposts` or `replies`. Absent, `newest`.
     #[serde(default)]
     pub sort: Sort,
-    /// Its stages, in order: 5 at most. With none, every post it
+    /// Its stages, in order: 255 at most. With none, every post it
     /// gathers passes.
     #[serde(default)]
     pub stages: Vec<Stage>,
@@ -287,8 +287,8 @@ pub fn check(psyop: &Psyop) -> Result<(), String> {
         if asks && stage.instructions.as_deref().is_none_or(|instructions| instructions.trim().is_empty()) {
             return Err(format!("{of} asks an agent, and has no `instructions` for it"));
         }
-        if stage.r#type == StageType::Rate && stage.levels.as_ref().is_none_or(|levels| levels.len() < 2 || levels.len() > 20 || levels.iter().any(|level| level.trim().is_empty())) {
-            return Err(format!("{of} is a `rate`, which needs 2 to 20 `levels`, none of them empty, from the least to the most"));
+        if stage.r#type == StageType::Score && stage.levels.as_ref().is_none_or(|levels| levels.len() < 2 || levels.len() > 20 || levels.iter().any(|level| level.trim().is_empty())) {
+            return Err(format!("{of} is a `score`, which needs 2 to 20 `levels`, none of them empty, from the least to the most"));
         }
         if stage.batch.is_some_and(|batch| batch == 0 || batch > 50) {
             return Err(format!("{of}: `batch` is 1 to 50"));
@@ -561,7 +561,7 @@ pub mod tests {
             ],
             "sort": "newest",
             "stages": [
-                { "type": "rate", "agent": { "template": "aa11", "index": 0 }, "instructions": "How much does this post invite a thoughtful reply?", "levels": ["Not at all", "A little", "Clearly", "Strongly"], "output_threshold": 0.5 },
+                { "type": "score", "agent": { "template": "aa11", "index": 0 }, "instructions": "How much does this post invite a thoughtful reply?", "levels": ["Not at all", "A little", "Clearly", "Strongly"], "output_threshold": 0.5 },
                 { "type": "rank", "agent": { "template": "aa11", "index": 0 }, "instructions": "Which is most worth replying to?", "pool": 10, "rounds": 3, "output_top": { "type": "fixed", "value": 5 } }
             ],
             "message": "Worth a reply."
@@ -572,7 +572,7 @@ pub mod tests {
         assert_eq!(max_cost(&read), (109 + 54) * 5);
         assert_eq!((max_cost(&psyop(json!({ "sources": [{ "type": "timeline" }] }))), max_cost(&psyop(json!({ "sources": [{ "type": "for_you", "max_posts": 30 }, { "type": "timeline", "max_posts": 10 }] })))), (500, 200));
         // A stage that shows pictures has every post asked with its media: four at most, at 0.005 each.
-        let shown = psyop(json!({ "sources": [{ "type": "search", "query": "a", "max_posts": 11 }], "stages": [{ "type": "bare" }, { "type": "rate", "agent": { "template": "aa11", "index": 0 }, "instructions": "?", "levels": ["no", "yes"], "images": true }] }));
+        let shown = psyop(json!({ "sources": [{ "type": "search", "query": "a", "max_posts": 11 }], "stages": [{ "type": "bare" }, { "type": "score", "agent": { "template": "aa11", "index": 0 }, "instructions": "?", "levels": ["no", "yes"], "images": true }] }));
         assert_eq!((shown.media(), read.media(), max_cost(&shown)), (true, false, 20 * 25));
         // A stage that shows who wrote a post has an author read for each post a source keeps.
         let signed = psyop(json!({ "sources": [{ "type": "search", "query": "a", "max_posts": 11 }, { "type": "timeline" }], "stages": [{ "type": "rank", "agent": { "template": "aa11", "index": 0 }, "instructions": "?", "author": true, "post_id": true }] }));
@@ -590,9 +590,9 @@ pub mod tests {
 
     #[test]
     fn a_psyop_that_could_not_run_is_refused() {
-        let rate = json!({ "type": "rate", "agent": { "template": "aa11", "index": 0 }, "instructions": "How good?", "levels": ["bad", "good"] });
+        let scoring = json!({ "type": "score", "agent": { "template": "aa11", "index": 0 }, "instructions": "How good?", "levels": ["bad", "good"] });
         let with = |change: Value| {
-            let mut stage = rate.clone();
+            let mut stage = scoring.clone();
             for (name, value) in change.as_object().expect("an object") {
                 if value.is_null() {
                     stage.as_object_mut().expect("an object").remove(name);

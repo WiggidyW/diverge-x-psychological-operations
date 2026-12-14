@@ -174,7 +174,7 @@ tool, and it delivers to that agent.
   ],
   "sort": "newest",
   "stages": [
-    { "type": "rate", "agent": { "template": "aa11…", "index": 0 },
+    { "type": "score", "agent": { "template": "aa11…", "index": 0 },
       "instructions": "How much does this post invite a thoughtful reply about protocol design?",
       "levels": ["Not at all", "A little", "Clearly", "Strongly"],
       "output_threshold": 0.5 },
@@ -289,7 +289,7 @@ that agent, with a structured decision.
 | Stage | Asks the agent | A post's score |
 |---|---|---|
 | `bare` | nothing | 1 |
-| `rate` | of each post, which of `levels` it is | where the answer falls among the levels: 0 at the first, 1 at the last |
+| `score` | of each post, which of `levels` it is | where the answer falls among the levels: 0 at the first, 1 at the last |
 | `rank` | of each pool of posts, which one | its share of its pool's choice, over the rounds |
 
 ### What the agent is sent
@@ -297,7 +297,8 @@ that agent, with a structured decision.
 A structured decision is the daemon's own: a prompt, and questions,
 each answered with numbers and never with words.
 
-- **`rate`** is one `score` question for each post. The question is
+- **`score`** is one `score` question for each post, which is the
+  structured decision of that name. The question is
   the post; its levels are the stage's `levels`. The agent answers a
   probability for each level, and the daemon's log states the score:
   each level's position weighed by its probability. Divided by the last
@@ -312,12 +313,12 @@ each answered with numbers and never with words.
   either: where any stage has one, the gather reads it for every
   post. `post_id` and `metrics` cost nothing. A video is sent as its
   still.
-- **Several questions go in one decision**: `batch` posts for `rate`,
+- **Several questions go in one decision**: `batch` posts for `score`,
   20 where absent; every pool of a round for `rank`.
 
 ### Many posts, and rounds
 
-- **`rate` scores are comparable from one run to the next**, since the
+- **What a `score` stage gives is comparable from one run to the next**, since the
   levels are fixed. A threshold means the same every time.
 - **`rank` scores are comparable only within a run.**
 - **With no more posts than `pool`, one question ranks them all**, and

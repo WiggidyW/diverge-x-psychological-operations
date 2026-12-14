@@ -990,7 +990,7 @@ and waits for them.
   ],
   "sort": "newest",
   "stages": [
-    { "type": "rate", "agent": { "template": "aa11…", "index": 0 }, "instructions": "How much does this post invite a thoughtful reply about protocol design?",
+    { "type": "score", "agent": { "template": "aa11…", "index": 0 }, "instructions": "How much does this post invite a thoughtful reply about protocol design?",
       "levels": ["Not at all", "A little", "Clearly", "Strongly"], "output_threshold": 0.5 },
     { "type": "rank", "agent": { "template": "aa11…", "index": 0 }, "instructions": "Which of these posts is most worth replying to today?",
       "pool": 10, "rounds": 3, "output_top": { "type": "fixed", "value": 5 } }
@@ -1029,13 +1029,13 @@ and waits for them.
 ### Stages
 
 A stage scores every post it is given, from 0 to 1, and keeps those
-that pass. A psyop has 5 at most, and with none, everything it gathers
+that pass. A psyop has 255 at most, and with none, everything it gathers
 passes.
 
 | `type` | asks its agent | a post's score |
 |---|---|---|
 | `bare` | nothing | 1 |
-| `rate` | of each post, which of `levels` it is | 0 at the first level, 1 at the last |
+| `score` | of each post, which of `levels` it is | 0 at the first level, 1 at the last |
 | `rank` | of each pool of posts, which one | how it was chosen among its pools |
 
 - **`agent`** is one `list_structured_decision_agents` answers, named
@@ -1049,7 +1049,7 @@ passes.
   which an agent answers with numbers. The agent's image must answer
   them. Objective-Superintelligence and Python-Agent do; the model
   loops `cc`, `codex`, `openrouter`, `lone` and `hermes` do not.
-- **`rate`** takes `levels`, 2 to 20, from the least to the most, and
+- **`score`** takes `levels`, 2 to 20, from the least to the most, and
   `batch`, how many posts one decision asks of: 20 where absent.
 - **`rank`** takes `pool`, how many posts are chosen among at once, 10
   where absent, and `rounds`, 3 where absent. With no more posts than

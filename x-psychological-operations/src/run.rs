@@ -355,13 +355,13 @@ mod tests {
         read["posts"].as_array().expect("posts").iter().map(|post| (post["post_id"].as_str().expect("an id").to_string(), (post["score"].as_f64().expect("a score") * 1000.0).round() / 1000.0)).collect()
     }
 
-    /// A psyop of two stages: a rating that keeps half and more, and a
+    /// A psyop of two stages: a scoring that keeps half and more, and a
     /// ranking that keeps the best two.
     fn staged() -> psyops::Psyop {
         psyop(json!({
             "sources": [{ "type": "timeline", "max_posts": 10 }],
             "stages": [
-                { "type": "rate", "agent": { "template": "aa11", "index": 0 }, "instructions": "How good?", "levels": ["bad", "fair", "good"], "output_threshold": 0.5 },
+                { "type": "score", "agent": { "template": "aa11", "index": 0 }, "instructions": "How good?", "levels": ["bad", "fair", "good"], "output_threshold": 0.5 },
                 { "type": "rank", "agent": { "template": "aa11", "index": 0 }, "instructions": "Which?", "output_top": { "type": "fixed", "value": 2 } }
             ],
             "message": "Worth a reply."
