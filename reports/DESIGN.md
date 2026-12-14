@@ -82,14 +82,14 @@ on the operator's machine.
 | | |
 |---|---|
 | Image | `x-psychological-operations`, a tool |
-| Scope | `instance`: one tool for each agent that declares it |
+| Scope | `instance`: one tool for each agent that has it |
 | Mode | `lazy`: a call in progress keeps it running |
 | Doors | MCP for its agent, and a frontend for a person |
 | Keeps | its two databases, and nothing on disk |
 | Network | outbound HTTPS to `api.x.com`, and to X's media hosts |
 
-- **An agent declares it as a dependency.** A standalone tool of the
-  image does not start: the tool acts for the one agent that owns it.
+- **An agent is given it**, by its template being listed on the
+  agent's record. The tool acts for the one agent that owns it.
 - **One tool is one X account.**
 
 ### Arguments
@@ -630,7 +630,7 @@ App's balance, and when it is gone X refuses every agent's calls.
 
 | The old plugin | Here |
 |---|---|
-| An agent is a tag | An agent is the Diverge agent that declares the tool |
+| An agent is a tag | An agent is the Diverge agent that has the tool |
 | One X App for every agent | The same, kept for the image |
 | Tokens kept for the X account | Kept for the agent's tool |
 | Every read cached for 15 minutes, for every agent | The same, with 24 hours at most, a budget, and protected posts left out |
