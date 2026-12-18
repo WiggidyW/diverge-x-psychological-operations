@@ -24,10 +24,9 @@
 //!    [`Mode::Account`], and asks until the account is saved.
 //! 4. **With both, the tool is [`Mode::Idle`]**, and asks nothing. It
 //!    is told when the account lapses, and looks again.
-//! 5. **A request stands while its need does.** One that someone
-//!    answers is made again after [`Pace::again`], since an answer is
-//!    not the need met. One the daemon would not take, or lost, is
-//!    made again after [`Pace::later`]. The need is looked at every
+//! 5. **A request stands while its need does**, and takes no answer:
+//!    only the need met ends it. One the daemon would not take, or
+//!    lost, is made again after [`Pace::later`]. The need is looked at every
 //!    [`Pace::every`], and at once when the tool is told something
 //!    was saved.
 //! 6. **A lock that is lost is a mode that is over.** The lock is a
@@ -87,8 +86,6 @@ pub enum Mode {
 pub struct Pace {
     /// How often a need is looked at.
     pub every: Duration,
-    /// How long after an answer a request is made again.
-    pub again: Duration,
     /// How long after a request that could not stand one is made
     /// again.
     pub later: Duration,
@@ -102,7 +99,7 @@ pub struct Pace {
 
 impl Default for Pace {
     fn default() -> Pace {
-        Pace { every: Duration::from_secs(3), again: Duration::from_secs(3), later: Duration::from_secs(30), settle: Duration::from_secs(300), poll: Duration::from_secs(60) }
+        Pace { every: Duration::from_secs(3), later: Duration::from_secs(30), settle: Duration::from_secs(300), poll: Duration::from_secs(60) }
     }
 }
 
@@ -194,12 +191,15 @@ pub struct Asking {
     standing: Option<Standing>,
     /// When a request may next be made.
     from: Instant,
+    /// Whether its request takes an answer.
+    respondable: bool,
 }
 
 impl Asking {
-    /// A request not made yet.
-    pub fn begun() -> Asking {
-        Asking { standing: None, from: Instant::now() }
+    /// A request not made yet, which takes an answer where
+    /// `respondable`.
+    pub fn begun(respondable: bool) -> Asking {
+        Asking { standing: None, from: Instant::now(), respondable }
     }
 
     /// One pass: the request of `text` is made where none stands and
@@ -208,7 +208,7 @@ impl Asking {
     /// answered it with, where someone did.
     pub async fn pass(&mut self, state: &State, text: &str, told: &Notify) -> Option<Vec<ContentBlock>> {
         if self.standing.is_none() && Instant::now() >= self.from {
-            self.standing = state.asks.ask(&state.client, text).await;
+            self.standing = state.asks.ask(&state.client, text, self.respondable).await;
             if self.standing.is_none() {
                 self.from = Instant::now() + state.pace.later;
             }
@@ -217,7 +217,6 @@ impl Asking {
             None => None,
             Some(Ended::Answered(reply)) => {
                 self.standing = None;
-                self.from = Instant::now() + state.pace.again;
                 Some(reply)
             }
             Some(Ended::Over) => {
@@ -241,7 +240,7 @@ impl Asking {
 async fn stood(state: &State, need: Need, mut lock: Option<&mut Lock>) -> Result<(), String> {
     let own = state.own()?;
     let text = text(need == Need::App, own.agent.name.as_deref(), asks::frontend(own).as_deref());
-    let mut asking = Asking::begun();
+    let mut asking = Asking::begun(false);
     let outcome = loop {
         match met(state, need).await {
             Ok(true) => break Ok(()),

@@ -26,11 +26,10 @@
 //! 5. **The balance is asked of X every [`Pace::poll`]**, and at once
 //!    when the request is answered or a person clicks Check, however
 //!    young what is kept is.
-//! 6. **A reply that says something is the answer.** Whatever the
-//!    balance is then, the call ends, and gives the agent the reply as
-//!    it was written, with the balance. A reply that says nothing is a
-//!    person saying only that they are done: the balance is asked for,
-//!    and the request made again where it is still short.
+//! 6. **A reply ends the wait**, and the balance is asked for at once.
+//!    Enough, the call answers so, and gives the agent the reply as it
+//!    was written; still short, the call is an error that says the
+//!    balance and holds what the reply says.
 //! 7. **The wait ends when the balance is enough, or its time runs
 //!    out**, which is an error that says what the balance is.
 //! 8. **However it ends, the request is withdrawn and the tool leaves
@@ -121,17 +120,13 @@ pub fn text(agent: Option<&str>, has: Mills, minimum: Mills, frontend: Option<&s
         None => "open the tool's frontend".to_string(),
     };
     format!(
-        "{agent} needs {} US dollars of credits added to the X App, which every agent's X tool on this daemon spends from: its balance is {}, and {} is wanted. {place}, and buy them in X's developer console, which is shown there. An empty reply has the balance looked at again; a reply that says something is given to the agent as its answer.",
+        "{agent} needs {} US dollars of credits added to the X App, which every agent's X tool on this daemon spends from: its balance is {}, and {} is wanted. {place}, and buy them in X's developer console, which is shown there. A reply ends the wait, and is given to the agent.",
         usd(minimum - has),
         usd(has),
         usd(minimum)
     )
 }
 
-/// Whether a reply says something: rule 6.
-fn says(reply: &[ContentBlock]) -> bool {
-    reply.iter().any(|block| block.as_text().is_none_or(|text| !text.text.trim().is_empty()))
-}
 
 /// What is said of the balance: whether it is enough, what it is, what
 /// was wanted, and when X stated it; and `more`.
@@ -237,7 +232,7 @@ pub async fn request(state: &State, minimum: Mills, timeout: Duration) -> Result
                 // Taken from the delivery of the write queue, where that was on: it is told, and withdraws what it asks.
                 state.mode.send_replace(Mode::Credits);
                 state.queued.notify_one();
-                console = Some(Console { lock, asking: Asking::begun(), short: minimum - has.mills, leaving: Leaving(state) });
+                console = Some(Console { lock, asking: Asking::begun(true), short: minimum - has.mills, leaving: Leaving(state) });
                 continue;
             }
             tokio::time::sleep_until((Instant::now() + state.pace.every).min(until)).await;
@@ -252,7 +247,7 @@ pub async fn request(state: &State, minimum: Mills, timeout: Duration) -> Result
         *state.credits.lock().unwrap_or_else(PoisonError::into_inner) = Some(Wanted { balance: has.mills, minimum });
         // Rule 4: what the request says is what is short now.
         if shown.short != minimum - has.mills {
-            std::mem::replace(&mut shown.asking, Asking::begun()).ended().await;
+            std::mem::replace(&mut shown.asking, Asking::begun(true)).ended().await;
             shown.short = minimum - has.mills;
         }
         let reply = shown.asking.pass(state, &text(own.agent.name.as_deref(), has.mills, minimum, asks::frontend(own).as_deref()), &state.credited).await;
@@ -264,7 +259,7 @@ pub async fn request(state: &State, minimum: Mills, timeout: Duration) -> Result
             next = Instant::now() + state.pace.poll;
         }
         // Rule 6.
-        if let Some(reply) = reply.filter(|reply| says(reply)) {
+        if let Some(reply) = reply {
             break Ok(Some(reply));
         }
     };
@@ -279,6 +274,10 @@ pub async fn request(state: &State, minimum: Mills, timeout: Duration) -> Result
     state.check.store(false, Ordering::SeqCst);
     Ok(match outcome? {
         None => Answered::Value(stated(has, minimum, json!({}))),
+        // Rule 6.
+        Some(reply) if has.mills < minimum => {
+            return Err(Failure::Broken(format!("a person answered the request for credits, and the X App's balance is still short: it is {}, as X stated it at {}, and {} was wanted. {}", usd(has.mills), said(has.fetched), usd(minimum), asks::replied(&reply))));
+        }
         Some(reply) => {
             let mut content = vec![ContentBlock::text(stated(has, minimum, json!({ "replied": true })).to_string())];
             content.extend(reply);
@@ -351,11 +350,12 @@ mod tests {
         }
         assert_eq!(
             text(Some("alice"), 100, 500, Some("diverge://tools/77aa/9f2c/0/frontend")),
-            "The agent `alice` needs 0.4 US dollars of credits added to the X App, which every agent's X tool on this daemon spends from: its balance is 0.1, and 0.5 is wanted. [open the tool's frontend](diverge://tools/77aa/9f2c/0/frontend), and buy them in X's developer console, which is shown there. An empty reply has the balance looked at again; a reply that says something is given to the agent as its answer."
+            "The agent `alice` needs 0.4 US dollars of credits added to the X App, which every agent's X tool on this daemon spends from: its balance is 0.1, and 0.5 is wanted. [open the tool's frontend](diverge://tools/77aa/9f2c/0/frontend), and buy them in X's developer console, which is shown there. A reply ends the wait, and is given to the agent."
         );
-        // Rule 6: what says nothing is no text, and text that is blank.
-        assert!(!says(&[]) && !says(&[ContentBlock::text(""), ContentBlock::text(" \n\t")]));
-        assert!(says(&[ContentBlock::text(" "), ContentBlock::text("done")]) && says(&[ContentBlock::image("AAAA".to_string(), "image/png".to_string())]));
+        // Rule 6: what an error says of a reply.
+        assert_eq!(asks::replied(&[]), "Their reply says nothing.");
+        assert_eq!(asks::replied(&[ContentBlock::text(" "), ContentBlock::text(" \n\t")]), "Their reply says nothing.");
+        assert_eq!(asks::replied(&[ContentBlock::text("done"), ContentBlock::image("AAAA".to_string(), "image/png".to_string())]), "Their reply: done\n[content that is not text]");
     }
 
     #[test]
@@ -400,9 +400,9 @@ mod tests {
             // Rule 4: the request that said 0.4 is withdrawn, and one says 0.2.
             assert!(asks.withdrawn(0) && asks.texts()[1].contains("needs 0.2 US dollars") && asks.texts()[1].contains("its balance is 0.3"), "{}", asks.texts()[1]);
             assert_eq!((shown(&state), fake.count(), waiting.is_finished()), (Some(json!({ "balance": 0.3, "minimum": 0.5, "add": 0.2 })), 1, false));
-            // Rule 6: an empty reply is a person saying they are done. X is asked, and it is enough.
+            // Rule 5: Check again, and it is enough.
             fake.answer(200, credits(0.45, 0.05));
-            asks.end(1, Ended::Answered(vec![ContentBlock::text("  ")]));
+            checked(&state);
             let Ok(Answered::Value(answered)) = waiting.await.expect("the call") else { panic!("a value") };
             assert_eq!((answered["met"].clone(), answered.get("already"), answered["balance"].clone(), answered["minimum"].clone()), (json!(true), None, json!(0.5), json!(0.5)));
             // Rule 8: the mode is left, the request withdrawn, the lock let go, and what X said is kept.
@@ -411,32 +411,27 @@ mod tests {
     }
 
     #[test]
-    fn a_reply_that_says_something_is_the_answer_and_an_empty_one_asks_again() {
+    fn a_reply_ends_the_wait_and_is_checked_against_the_balance() {
         block_on(async {
             let Some((state, fake)) = idle("credits_reply", 100).await else { return };
             let asks = state.asks_fake();
             let waiting = requesting(&state, 500, HOUR);
             until(|| asks.texts().len() == 1, "the request").await;
-            // Rule 6: an empty reply, and it is short as before: the request is made again, as it was.
-            fake.answer(200, credits(0.1, 0.0));
-            asks.end(0, Ended::Answered(Vec::new()));
-            until(|| asks.texts().len() == 2, "the request, made again").await;
-            assert_eq!((asks.texts()[1] == asks.texts()[0], waiting.is_finished(), fake.count()), (true, false, 1));
-            // A reply that says something ends the wait, whatever the balance: it is the agent's to read.
+            assert!(asks.respondable(0));
+            // Rule 6: a reply, and the balance X states then is short: an error that holds what they said.
             fake.answer(200, credits(0.15, 0.0));
-            asks.end(1, Ended::Answered(vec![ContentBlock::text("No more this month."), ContentBlock::text("Ask Dana.")]));
+            asks.end(0, Ended::Answered(vec![ContentBlock::text("No more this month."), ContentBlock::text("Ask Dana.")]));
+            let failed = waiting.await.expect("the call").expect_err("short").to_string();
+            assert!(failed.contains("the X App's balance is still short: it is 0.15") && failed.ends_with("and 0.5 was wanted. Their reply: No more this month.\nAsk Dana."), "{failed}");
+            assert_eq!((mode(&state), free(&state).await, fake.count()), (Mode::Idle, true, 1));
+            // A reply as the balance becomes enough: the call answers so, with the reply.
+            let waiting = requesting(&state, 500, HOUR);
+            until(|| asks.texts().len() == 2, "the request").await;
+            fake.answer(200, credits(2.0, 0.0));
+            asks.end(1, Ended::Answered(vec![ContentBlock::text("Added two dollars.")]));
             let Ok(Answered::Content(content)) = waiting.await.expect("the call") else { panic!("content") };
             let of: Value = serde_json::from_str(&content[0].as_text().expect("text").text).expect("JSON");
-            assert_eq!((of["met"].clone(), of["replied"].clone(), of["balance"].clone(), of["minimum"].clone()), (json!(false), json!(true), json!(0.15), json!(0.5)));
-            assert_eq!(content[1..].iter().map(|block| block.as_text().expect("text").text.as_str()).collect::<Vec<_>>(), ["No more this month.", "Ask Dana."]);
-            assert_eq!((mode(&state), free(&state).await, fake.count()), (Mode::Idle, true, 2));
-            // One that says something as the balance becomes enough says so too.
-            let waiting = requesting(&state, 500, HOUR);
-            until(|| asks.texts().len() == 3, "the request").await;
-            fake.answer(200, credits(2.0, 0.0));
-            asks.end(2, Ended::Answered(vec![ContentBlock::text("Added two dollars.")]));
-            let Ok(Answered::Content(content)) = waiting.await.expect("the call") else { panic!("content") };
-            assert_eq!((serde_json::from_str::<Value>(&content[0].as_text().expect("text").text).expect("JSON")["met"].clone(), content[1].as_text().expect("text").text.as_str()), (json!(true), "Added two dollars."));
+            assert_eq!((of["met"].clone(), of["replied"].clone(), content[1].as_text().expect("text").text.as_str()), (json!(true), json!(true), "Added two dollars."));
         });
     }
 
@@ -490,7 +485,7 @@ mod tests {
             // The first ends, and lets the lock go: one that asks then gets it.
             fake.answer(200, credits(0.35, 0.0));
             hers.end(1, Ended::Answered(vec![ContentBlock::text("That is all there is.")]));
-            assert!(matches!(first.await.expect("the call"), Ok(Answered::Content(_))));
+            assert!(first.await.expect("the call").is_err());
             let third = requesting(&bob, 400, HOUR);
             until(|| mode(&bob) == Mode::Credits && his.texts().len() == 1, "the second tool's request").await;
             assert!(his.texts()[0].contains("needs 0.05 US dollars"), "{}", his.texts()[0]);

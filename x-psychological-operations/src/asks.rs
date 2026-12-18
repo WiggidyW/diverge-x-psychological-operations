@@ -9,6 +9,8 @@
 //!
 //! 1. **A request is one text block, of markdown**, made of everyone
 //!    the tool may ask. Who that reaches is the template's `requests`.
+//!    It takes an answer only where whoever asks reads one: the
+//!    requests for credits and for For You posts. The rest take none.
 //! 2. **It stands until someone answers it, it is withdrawn, or it is
 //!    over**: the daemon would not take it, it reached nobody, or it
 //!    was lost. What an answer says is given to whoever asked, who
@@ -67,12 +69,12 @@ pub struct Asks {
 impl Asks {
     /// Rule 1: the request, made. Nothing where the daemon was not
     /// reached, or would not open it.
-    pub async fn ask(&self, client: &Client, text: &str) -> Option<Standing> {
+    pub async fn ask(&self, client: &Client, text: &str, respondable: bool) -> Option<Standing> {
         #[cfg(test)]
         if let Some(fake) = &self.fake {
-            return fake.ask(text);
+            return fake.ask(text, respondable);
         }
-        let request = create::client::request::Frame { request: vec![ContentBlock::text(text)], to: create::client::request::To::All, relay: None };
+        let request = create::client::request::Frame { request: vec![ContentBlock::text(text)], to: create::client::request::To::All, respondable, relay: None };
         let opened = self
             .daemon
             .open(client, "the request", |handle| {
@@ -81,6 +83,21 @@ impl Asks {
             })
             .await;
         opened.ok().map(|(stream, cancel)| Standing::Daemon(stream, cancel))
+    }
+}
+
+/// What a reply says, as text: its text blocks, a line each, and a
+/// mark for each block that is not text.
+pub fn written(reply: &[ContentBlock]) -> String {
+    let lines: Vec<String> = reply.iter().map(|block| block.as_text().map_or_else(|| "[content that is not text]".to_string(), |text| text.text.clone())).collect();
+    lines.join("\n").trim().to_string()
+}
+
+/// A reply, as the last sentence of an error.
+pub fn replied(reply: &[ContentBlock]) -> String {
+    match written(reply) {
+        said if said.is_empty() => "Their reply says nothing.".to_string(),
+        said => format!("Their reply: {said}"),
     }
 }
 
@@ -137,6 +154,8 @@ pub mod fake {
         pub text: String,
         /// Where the test says how it ends.
         pub ends: mpsc::UnboundedSender<Ended>,
+        /// Whether it takes an answer.
+        pub respondable: bool,
         /// Whether it was withdrawn, or let go of, which is the same.
         pub withdrawn: bool,
     }
@@ -153,13 +172,13 @@ pub mod fake {
 
     impl Fake {
         /// A request, made or not.
-        pub fn ask(self: &Arc<Fake>, text: &str) -> Option<Standing> {
+        pub fn ask(self: &Arc<Fake>, text: &str, respondable: bool) -> Option<Standing> {
             if self.refusing.load(Ordering::SeqCst) {
                 return None;
             }
             let (ends, events) = mpsc::unbounded_channel();
             let mut made = self.made.lock().unwrap_or_else(PoisonError::into_inner);
-            made.push(Made { text: text.to_string(), ends, withdrawn: false });
+            made.push(Made { text: text.to_string(), ends, respondable, withdrawn: false });
             Some(Standing::Fake(events, Held(Arc::clone(self), made.len() - 1)))
         }
 
@@ -171,6 +190,11 @@ pub mod fake {
         /// End the request made `at`th.
         pub fn end(&self, at: usize, ended: Ended) {
             let _ = self.made.lock().unwrap_or_else(PoisonError::into_inner)[at].ends.send(ended);
+        }
+
+        /// Whether the request made `at`th takes an answer.
+        pub fn respondable(&self, at: usize) -> bool {
+            self.made.lock().unwrap_or_else(PoisonError::into_inner)[at].respondable
         }
 
         /// Whether the request made `at`th was withdrawn.

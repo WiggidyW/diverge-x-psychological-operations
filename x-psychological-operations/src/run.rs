@@ -215,8 +215,9 @@ pub async fn gather(state: &State, name: &str, timeout: Duration, now: DateTime<
         let hold = money::covered(state, &ready, psyops::max_cost(&kept.psyop), "run_psyop_gather", now).await.map_err(|failure| failure.to_string())?;
         let gathered = async {
             // Rule 10.
-            let waited = crate::scroll::waited(state, &kept, timeout).await?;
+            let mut waited = crate::scroll::waited(state, &kept, timeout).await?;
             let now = now + waited.took;
+            let reply = waited.reply.take();
             // The sign-in, as it is after the wait.
             let gathered = match credentials::ready(state, now).await {
                 Ok(ready) => gather::gather(state, &ready, name, &kept.psyop, &hold, now).await.map_err(|failure| format!("gathering failed: {failure}")),
@@ -226,7 +227,7 @@ pub async fn gather(state: &State, name: &str, timeout: Duration, now: DateTime<
             if waited.scrolled() {
                 crate::scroll::forgotten(instance).await?;
             }
-            Ok((gathered?, now))
+            Ok((gathered?, now, reply))
         }
         .await;
         // What it took of the App's balance and did not spend is put back.
@@ -237,7 +238,7 @@ pub async fn gather(state: &State, name: &str, timeout: Duration, now: DateTime<
         gathered = work => gathered,
         () = running.stop.asked() => Err("the run was cancelled".to_string()),
     };
-    let (gathered, now) = match gathered {
+    let (gathered, now, reply) = match gathered {
         Ok(gathered) => gathered,
         // Rule 6.
         Err(why) => {
@@ -250,6 +251,9 @@ pub async fn gather(state: &State, name: &str, timeout: Duration, now: DateTime<
     if stages == 0 {
         let mut outcome = delivered(instance, &kept, &progress, now).await?;
         outcome["name"] = json!(name);
+        if let Some(reply) = &reply {
+            outcome["reply"] = json!(crate::asks::written(reply));
+        }
         return Ok(outcome);
     }
     // Rule 3.
@@ -257,6 +261,9 @@ pub async fn gather(state: &State, name: &str, timeout: Duration, now: DateTime<
     let mut outcome = json!({ "name": name, "gathered": progress.gathered, "cost": usd(progress.cost), "next": next(&progress, stages) });
     if let Some(stopped) = &progress.stopped {
         outcome["gathering_stopped"] = json!(stopped);
+    }
+    if let Some(reply) = &reply {
+        outcome["reply"] = json!(crate::asks::written(reply));
     }
     Ok(outcome)
 }

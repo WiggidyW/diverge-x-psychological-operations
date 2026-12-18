@@ -172,7 +172,7 @@ pub fn own() -> Own {
 #[cfg(test)]
 fn quick() -> Pace {
     use std::time::Duration;
-    Pace { every: Duration::from_millis(20), again: Duration::from_millis(30), later: Duration::from_millis(120), settle: Duration::from_millis(400), poll: Duration::from_millis(100) }
+    Pace { every: Duration::from_millis(20), later: Duration::from_millis(120), settle: Duration::from_millis(400), poll: Duration::from_millis(100) }
 }
 
 /// A tool for a test: X is a fake, which is answered beside it, and

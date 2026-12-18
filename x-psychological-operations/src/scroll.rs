@@ -14,9 +14,11 @@
 //!    idle tool goes into, or one whose write queue is being delivered,
 //!    which it cuts off: its frontend shows X, as it does when idle,
 //!    and a panel with a Save button.
-//! 3. **A request stands while it waits**, as the X App's and the
-//!    account's do: one sentence and a link, made again when someone
-//!    answers it and posts are still wanted.
+//! 3. **A request stands while it waits**: one sentence and a link,
+//!    made again where the daemon let it go. A reply ends the wait,
+//!    and what is saved is counted at once: enough, the gather goes
+//!    on, and its answer holds the reply; short, the gather is an
+//!    error that holds it. Nothing is read from X for the count.
 //! 4. **Nothing is captured until a person clicks Save.** A Save is
 //!    the page as it is at that moment, read for its posts: see
 //!    [`feed`](crate::feed).
@@ -26,7 +28,7 @@
 //!    would not be paid for.
 //! 6. **Enough is the source's `max_posts`**, counted in posts kept.
 //! 7. **However the wait ends, the tool leaves the mode and the
-//!    request is withdrawn**: enough saved, the time run out, the run
+//!    request is withdrawn**: enough saved, a reply, the time run out, the run
 //!    cancelled, the call let go, or the account's sign-in lapsed.
 //!    Unless enough were saved, what was saved is forgotten.
 //! 8. **One psyop is scrolled for at a time**: the tool has one
@@ -87,7 +89,7 @@ pub fn text(agent: Option<&str>, psyop: &str, wanted: u64, frontend: Option<&str
         Some(frontend) => format!("[open the tool's frontend]({frontend})"),
         None => "open the tool's frontend".to_string(),
     };
-    format!("{agent} wants {wanted} posts from its For You feed on X, for its psyop `{psyop}`: {place}, scroll the feed, and click Save as you go, until it has them.")
+    format!("{agent} wants {wanted} posts from its For You feed on X, for its psyop `{psyop}`: {place}, scroll the feed, and click Save as you go, until it has them. A reply ends the wait, and is given to the agent.")
 }
 
 /// Forget what was saved.
@@ -102,6 +104,8 @@ pub async fn forgotten(instance: &PgPool) -> Result<(), String> {
 pub struct Waited<'a> {
     /// How long the wait took.
     pub took: Duration,
+    /// What a person replied, where a reply ended the wait: rule 3.
+    pub reply: Option<Vec<rmcp::model::ContentBlock>>,
     /// What keeps another psyop from being scrolled for, where a
     /// person was waited for.
     one: Option<tokio::sync::MutexGuard<'a, ()>>,
@@ -118,7 +122,7 @@ impl Waited<'_> {
 /// rules 1 to 3 and 6 to 8. At once, where it has no such source.
 pub async fn waited<'a>(state: &'a State, kept: &Kept, timeout: Duration) -> Result<Waited<'a>, String> {
     // Rule 1.
-    let Some(source) = kept.psyop.sources.iter().find(|source| source.r#type == SourceType::ForYou) else { return Ok(Waited { took: Duration::ZERO, one: None }) };
+    let Some(source) = kept.psyop.sources.iter().find(|source| source.r#type == SourceType::ForYou) else { return Ok(Waited { took: Duration::ZERO, reply: None, one: None }) };
     let wanted = source.max_posts.unwrap_or(POSTS);
     let instance = state.store.instance(&state.client).await?;
     let began = Instant::now();
@@ -141,7 +145,7 @@ pub async fn waited<'a>(state: &'a State, kept: &Kept, timeout: Duration) -> Res
     let own = state.own()?;
     let text = text(own.agent.name.as_deref(), &kept.name, wanted, asks::frontend(own).as_deref());
     // Rule 3.
-    let mut asking = Asking::begun();
+    let mut asking = Asking::begun(true);
     let outcome = loop {
         // Rule 7.
         if *state.mode.borrow() != Mode::Scroll {
@@ -153,18 +157,25 @@ pub async fn waited<'a>(state: &'a State, kept: &Kept, timeout: Duration) -> Res
         };
         // Rule 6.
         if saved >= wanted {
-            break Ok(began.elapsed());
+            break Ok((began.elapsed(), None));
         }
         if Instant::now() >= until {
             break Err(format!("nobody saved enough posts from the For You feed in {} seconds: {saved} of {wanted} were saved, and nothing is kept of them. A person was asked; `run_psyop_gather` asks again", timeout.as_secs()));
         }
-        asking.pass(state, &text, &state.saved).await;
+        // Rule 3: a reply, against what is saved by then.
+        if let Some(reply) = asking.pass(state, &text, &state.saved).await {
+            break match scrolled(instance).await {
+                Ok(saved) if saved >= wanted => Ok((began.elapsed(), Some(reply))),
+                Ok(saved) => Err(format!("a person answered before enough posts were saved from the For You feed: {saved} of {wanted} were saved, nothing is kept of them, and `run_psyop_gather` asks again. {}", asks::replied(&reply))),
+                Err(why) => Err(why),
+            };
+        }
     };
     asking.ended().await;
     if outcome.is_err() {
         forgotten(instance).await?;
     }
-    outcome.map(|took| Waited { took, one: Some(one) })
+    outcome.map(|(took, reply)| Waited { took, reply, one: Some(one) })
 }
 
 /// A person clicked Save: rules 4 and 5. Answers how many posts were
@@ -264,7 +275,7 @@ mod tests {
 
     #[test]
     fn a_request_names_the_agent_the_psyop_and_how_many_are_wanted() {
-        assert_eq!(text(Some("alice"), "eth", 30, Some("diverge://x")), "The agent `alice` wants 30 posts from its For You feed on X, for its psyop `eth`: [open the tool's frontend](diverge://x), scroll the feed, and click Save as you go, until it has them.");
+        assert_eq!(text(Some("alice"), "eth", 30, Some("diverge://x")), "The agent `alice` wants 30 posts from its For You feed on X, for its psyop `eth`: [open the tool's frontend](diverge://x), scroll the feed, and click Save as you go, until it has them. A reply ends the wait, and is given to the agent.");
         assert!(text(None, "eth", 1, None).starts_with("An agent wants 1 posts"));
     }
 

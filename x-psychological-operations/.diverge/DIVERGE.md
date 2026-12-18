@@ -572,8 +572,10 @@ two hours at most.
 2. Buy the credits in the console.
 3. Click **Check**.
 
-- **A reply to the request is given to the agent as it is written.**
-  If you will not add credits, say so there, and the agent reads it.
+- **A reply ends the wait.** The balance is asked of X at once. If it
+  is enough, the agent is told so, with your reply; if not, the call
+  fails, and the agent reads your reply. If you will not add credits,
+  say so there.
 - **The X App cannot be changed from this panel.**
 
 ## Replies and quotes X will not take
@@ -729,6 +731,10 @@ tool.
 - **Nothing is paid until enough are saved.** A gather nobody scrolls
   for costs nothing.
 - **One psyop is scrolled for at a time.**
+- **A reply ends the wait.** If enough posts are saved by then, the
+  gather goes on, and the agent reads your reply with it; if not, the
+  gather fails, and the agent reads your reply. If you cannot scroll
+  now, say so there.
 
 ## The tool's page
 
@@ -741,7 +747,7 @@ frontend tab in the Diverge viewer.
 | X's developer console | there is no X App yet | you paste the Client ID and Secret, and click Done |
 | x.com, to sign in | the agent has no account, or its sign-in lapsed | you approve the app, and click Done |
 | x.com, signed in, with no panel | nothing is needed | |
-| x.com, with a Save button | a gather waits for For You posts | enough are saved, or its time runs out |
+| x.com, with a Save button | a gather waits for For You posts | enough are saved, you reply, or its time runs out |
 | a post's page on X | replies or quotes wait for you to post | you have posted them all |
 | X's developer console | the agent asked for credits | the balance is enough, you reply, or its time runs out |
 
@@ -752,8 +758,9 @@ frontend tab in the Diverge viewer.
   signed in**, as the account that pays.
 - **Nothing you do is detected.** The panel lists the steps, and you
   say when you are done.
-- **A request you answer is made again a few seconds later** while
-  what it asks for is still missing: an answer is not the thing done.
+- **Only the requests for credits and for For You posts take a
+  reply.** The others cannot be answered: each stands until what it
+  asks for is done.
 - **Both sign-ins are kept**, the agent's at x.com and the
   developer's at the console, so you sign in once.
 - **The browser runs only while someone has the page open.**

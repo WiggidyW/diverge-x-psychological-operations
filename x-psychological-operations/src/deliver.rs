@@ -29,8 +29,9 @@
 //!    its modes: its frontend is the front post's page on X, with a
 //!    panel that holds the post's text.
 //! 8. **A request stands while it is in the mode**, as the X App's
-//!    and the account's do: one sentence and a link, made again when
-//!    someone answers it and posts still wait.
+//!    and the account's do: one sentence and a link. It takes no
+//!    answer, and is made again where the daemon let it go and posts
+//!    still wait.
 //! 9. **One that joins meanwhile joins, and begins no timer**: the
 //!    person who is posting comes to it.
 //! 10. **The mode ends when the queue is empty, or when another takes
@@ -263,7 +264,7 @@ async fn due(state: &State, instance: &PgPool) -> Result<(), String> {
 async fn asked(state: &State, instance: &PgPool) -> Result<(), String> {
     let own = state.own()?;
     let frontend = asks::frontend(own);
-    let mut asking = Asking::begun();
+    let mut asking = Asking::begun(false);
     let outcome = loop {
         // Rule 10.
         if *state.mode.borrow() != Mode::Deliver {
@@ -415,8 +416,9 @@ mod tests {
             let before = since(instance).await.expect("read");
             put(&state, Kind::Reply, "12", "yes", "why", Utc::now()).await.expect("kept");
             assert_eq!((since(instance).await.expect("read"), mode(&state)), (before, Mode::Deliver));
-            // Rule 8: answered while posts wait, the request is made again, of what waits then.
-            asks.end(0, Ended::Answered(Vec::new()));
+            // Rule 8: it takes no answer; let go by the daemon while posts wait, it is made again, of what waits then.
+            assert!(!asks.respondable(0));
+            asks.end(0, Ended::Over);
             until(|| asks.texts().len() == 2, "the request is made again").await;
             assert_eq!(asks.texts()[1], text(Some("alice"), 3, Some(LINK)));
             // Rule 11: only the front one is taken, and the browser goes to the next.
