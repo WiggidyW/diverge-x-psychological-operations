@@ -11,7 +11,7 @@ license = "MIT"
 repository = "https://github.com/WiggidyW/diverge-x-psychological-operations"
 
 [workspace.dependencies]
-diverge-sdk = { version = "1.0.7" }
+diverge-sdk = { version = "1.0.8" }
 axum = { version = "0.8.9", features = ["ws"] }
 base64 = { version = "0.22.1" }
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "serde"] }

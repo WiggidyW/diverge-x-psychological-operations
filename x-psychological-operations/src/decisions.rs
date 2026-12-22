@@ -211,7 +211,7 @@ impl Decisions {
         }
         use message::server::response::Frame;
         // Rule 1.
-        let request = message::client::request::Frame { agent: reference::Agent::TemplateIndex { template: agent.template.clone(), index: agent.index }, message: message::client::request::Message::StructuredDecisions { content, questions }, watch: Some(true), relay: agent.route() };
+        let request = message::client::request::Frame { agent: reference::Agent::TemplateIndex { template: agent.template.clone(), index: agent.index }, message: message::client::request::Message::StructuredDecisions { content, questions }, watch: Some(true), relay: agent.route(), account: None, via: None };
         let (mut stream, _cancel) = self
             .daemon
             .open(client, "the decision", |handle| {

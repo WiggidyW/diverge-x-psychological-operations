@@ -74,7 +74,7 @@ impl Asks {
         if let Some(fake) = &self.fake {
             return fake.ask(text, respondable);
         }
-        let request = create::client::request::Frame { request: vec![ContentBlock::text(text)], to: create::client::request::To::All, respondable, relay: None };
+        let request = create::client::request::Frame { request: vec![ContentBlock::text(text)], to: create::client::request::To::All, respondable, relay: None, via: None };
         let opened = self
             .daemon
             .open(client, "the request", |handle| {
@@ -106,7 +106,7 @@ pub async fn heard(standing: &mut Standing) -> Ended {
     match standing {
         Standing::Daemon(stream, _) => loop {
             match stream.next().await {
-                Some(Ok(create::server::response::Frame::Created(_) | create::server::response::Frame::Delivered(_))) => {}
+                Some(Ok(create::server::response::Frame::Created(_))) => {}
                 Some(Ok(create::server::response::Frame::Responded(responded))) => return Ended::Answered(responded.response),
                 _ => return Ended::Over,
             }
