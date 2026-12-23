@@ -74,7 +74,7 @@ impl Asks {
         if let Some(fake) = &self.fake {
             return fake.ask(text, respondable);
         }
-        let request = create::client::request::Frame { request: vec![ContentBlock::text(text)], to: create::client::request::To::All, respondable, relay: None, via: None };
+        let request = create::client::request::Frame { request: vec![ContentBlock::text(text)], to: create::client::request::To::All, respondable, relay: None };
         let opened = self
             .daemon
             .open(client, "the request", |handle| {

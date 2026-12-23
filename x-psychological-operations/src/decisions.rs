@@ -143,7 +143,9 @@ impl Decisions {
         let mut agents = Vec::new();
         loop {
             match stream.next().await {
-                Some(Ok(list::server::response::Frame::Added(agent))) => agents.push(StructuredDecisionAgent { template: agent.template, index: agent.index, relay: relay.clone(), name: agent.name, tags: agent.tags }),
+                // An agent deleted, still held elsewhere, is none to ask.
+                Some(Ok(list::server::response::Frame::Added(list::server::response::Item::Deleted(_)))) => {}
+                Some(Ok(list::server::response::Frame::Added(list::server::response::Item::Agent(agent)))) => agents.push(StructuredDecisionAgent { template: agent.template, index: agent.index, relay: relay.clone(), name: agent.name, tags: agent.tags }),
                 Some(Ok(list::server::response::Frame::Listed)) => return Ok(agents),
                 // No grant lets the tool list any agent of this daemon: it reaches none.
                 Some(Ok(list::server::response::Frame::Forbidden)) if relay.is_none() => return Ok(Vec::new()),
@@ -211,7 +213,7 @@ impl Decisions {
         }
         use message::server::response::Frame;
         // Rule 1.
-        let request = message::client::request::Frame { agent: reference::Agent::TemplateIndex { template: agent.template.clone(), index: agent.index }, message: message::client::request::Message::StructuredDecisions { content, questions }, watch: Some(true), relay: agent.route(), account: None, via: None };
+        let request = message::client::request::Frame { agent: diverge_sdk::daemon::endpoints::agents::message::client::request::Recipient::Here(reference::Agent::TemplateIndex { template: agent.template.clone(), index: agent.index }), message: message::client::request::Message::StructuredDecisions { content, questions }, watch: Some(true), relay: agent.route(), account: None };
         let (mut stream, _cancel) = self
             .daemon
             .open(client, "the decision", |handle| {
