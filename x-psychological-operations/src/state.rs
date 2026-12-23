@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use tokio::sync::{Notify, watch};
 
 use diverge_sdk::container_proxy::inside::Client;
-use diverge_sdk::daemon::key;
-use diverge_sdk::shared::permission::{Reach, agents, daemons};
+use diverge_sdk::civilization::key;
+use diverge_sdk::shared::permission::{Reach, agents, civilizations};
 
 use crate::arguments::Mills;
 use crate::asks::Asks;
@@ -28,8 +28,8 @@ pub struct Own {
     pub template: String,
     /// The agents a psyop's stage may name.
     pub structured_decision_agents: agents::Within,
-    /// The other daemons whose agents it may ask as well.
-    pub structured_decision_daemons: Reach<daemons::Listed>,
+    /// The other civilizations whose agents it may ask as well.
+    pub structured_decision_civilizations: Reach<civilizations::Listed>,
     /// The most the agent may spend at X in any 24 hours.
     pub quota: Mills,
     /// Whether the agent has the tools that use X's API itself.
@@ -39,29 +39,29 @@ pub struct Own {
 }
 
 impl Own {
-    /// Whether its template reaches any other daemon: a list of none
-    /// reaches none, and no daemon is then asked for its agents.
+    /// Whether its template reaches any other civilization: a list of none
+    /// reaches none, and no civilization is then asked for its agents.
     pub fn others(&self) -> bool {
-        !matches!(&self.structured_decision_daemons, Reach::Listed(listed) if listed.ids.is_empty())
+        !matches!(&self.structured_decision_civilizations, Reach::Listed(listed) if listed.ids.is_empty())
     }
 }
 
 /// The container's own: its client of the proxy beside it, its two
-/// databases, X, and the daemon.
+/// databases, X, and the civilization.
 #[derive(Default)]
 pub struct State {
-    /// The proxy, as one client: the daemon and Postgres.
+    /// The proxy, as one client: the civilization and Postgres.
     pub client: Client,
     /// The instance's database, and the image's.
     pub store: Store,
     /// X's API.
     pub x: X,
-    /// The daemon: the agents that rank, and decisions put to them.
+    /// The civilization: the agents that rank, and decisions put to them.
     pub decisions: Decisions,
     /// The psyops a step of which runs now, by name, each with what
     /// stops it.
     pub running: Mutex<HashMap<String, Arc<crate::run::Stop>>>,
-    /// The daemon: requests made of people.
+    /// The civilization: requests made of people.
     pub asks: Asks,
     /// What the tool is doing about what it lacks: see the
     /// [`gate`](crate::gate).
@@ -100,10 +100,10 @@ pub struct State {
     /// The sum of the console's browser profile last kept or put back,
     /// while it is in the container.
     pub console: Mutex<Option<String>>,
-    /// The daemon's part in a test's requests, where a test plays it.
+    /// The civilization's part in a test's requests, where a test plays it.
     #[cfg(test)]
     pub asking: Option<Arc<crate::asks::fake::Fake>>,
-    /// The daemon's part in a test, where a test plays it.
+    /// The civilization's part in a test, where a test plays it.
     #[cfg(test)]
     pub ranking: Option<Arc<crate::decisions::fake::Fake>>,
     /// What this tool is, once it is registered.
@@ -133,13 +133,13 @@ impl State {
         self.own.get().ok_or_else(|| "this tool is not registered yet".to_string())
     }
 
-    /// The daemon's part, which a test plays.
+    /// The civilization's part, which a test plays.
     #[cfg(test)]
     pub fn decisions_fake(&self) -> Arc<crate::decisions::fake::Fake> {
         self.ranking.clone().expect("a test's state")
     }
 
-    /// The daemon's part in requests, which a test plays.
+    /// The civilization's part in requests, which a test plays.
     #[cfg(test)]
     pub fn asks_fake(&self) -> Arc<crate::asks::fake::Fake> {
         self.asking.clone().expect("a test's state")
@@ -165,7 +165,7 @@ pub fn block_on(test: impl Future<Output = ()>) {
 /// quota of one dollar.
 #[cfg(test)]
 pub fn own() -> Own {
-    Own { agent: serde_json::from_value(serde_json::json!({ "template": "9f2c", "index": 0, "name": "alice" })).expect("an agent"), template: "77aa".to_string(), structured_decision_agents: serde_json::from_value(serde_json::json!({ "any_tags": ["structured-decisions"] })).expect("a reach"), structured_decision_daemons: serde_json::from_value(serde_json::json!({ "ids": [] })).expect("a reach"), quota: 1000, x_api: true, psyops: true }
+    Own { agent: serde_json::from_value(serde_json::json!({ "template": "9f2c", "index": 0, "name": "alice" })).expect("an agent"), template: "77aa".to_string(), structured_decision_agents: serde_json::from_value(serde_json::json!({ "any_tags": ["structured-decisions"] })).expect("a reach"), structured_decision_civilizations: serde_json::from_value(serde_json::json!({ "ids": [] })).expect("a reach"), quota: 1000, x_api: true, psyops: true }
 }
 
 /// A test's pace: what takes seconds takes hundredths of one.

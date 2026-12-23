@@ -11,7 +11,7 @@
 //!
 //! The rules:
 //!
-//! 1. **Whoever the daemon lets through is served.** The daemon judges
+//! 1. **Whoever the civilization lets through is served.** The civilization judges
 //!    its own `frontend` grant before a request ever comes here.
 //!    Whoever may open the frontend may act as the agent's account.
 //! 2. **Nothing a person does is detected.** The panel says what to

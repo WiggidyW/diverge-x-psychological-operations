@@ -7,7 +7,7 @@
 //!   is of: the X account and its tokens, what was spent, what was
 //!   done to which post, the psyops, and the queue.
 //! - **`Image`** is every tool's of this image, by its digest, on the
-//!   daemon: the X App, the cache of what X answered, the App's
+//!   civilization: the X App, the cache of what X answered, the App's
 //!   credit balance at X, which every one of them spends from, and
 //!   the browser profile signed in at X's console.
 //!
@@ -22,7 +22,7 @@
 //!    [`credentials`](crate::credentials) and
 //!    [`gather`](crate::gather).
 //! 3. **A new release of the image begins with both databases
-//!    empty.** The daemon keeps an image's database for its digest,
+//!    empty.** The civilization keeps an image's database for its digest,
 //!    and an agent's tool's for a template made of that digest.
 
 use diverge_sdk::container_proxy::inside::{Client, Scope};

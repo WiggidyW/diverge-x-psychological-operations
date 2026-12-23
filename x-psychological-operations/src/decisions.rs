@@ -1,12 +1,12 @@
-//! The daemon, as this tool asks of it: a structured decision put to
+//! The civilization, as this tool asks of it: a structured decision put to
 //! an agent, and the agents that may be asked.
 //!
-//! A structured decision is the daemon's own: a prompt and questions,
+//! A structured decision is the civilization's own: a prompt and questions,
 //! which an agent answers with numbers and never with words.
 //!
 //! The rules:
 //!
-//! 1. **A decision is sent watched.** The daemon then answers with the
+//! 1. **A decision is sent watched.** The civilization then answers with the
 //!    part of the agent's log that is the decision's: first its echo,
 //!    which gives it an id, then whatever the log takes, up to the
 //!    response of that id.
@@ -15,31 +15,31 @@
 //!    it.
 //! 3. **A decision that ends with no response has no answer**, and
 //!    why is said: the agent's image answers none, or takes no
-//!    pictures; the daemon does not let the tool reach the agent; or
+//!    pictures; the civilization does not let the tool reach the agent; or
 //!    the agent's run ended and it answered nothing.
 //! 4. **Nothing is timed.** The watch ends when the agent's run does.
-//! 5. **The agents that may be asked are what the daemon lists** to
+//! 5. **The agents that may be asked are what the civilization lists** to
 //!    this tool: those its `structured_decision_agents` reach, and no
-//!    others of this daemon.
-//! 6. **And what each other daemon lists to it**, of the daemons its
-//!    `structured_decision_daemons` reach: this daemon's records of
-//!    them are listed, and through each, by `relay`, that daemon's
-//!    agents. What that daemon lets the record's account list is what
-//!    may be asked there. A daemon that cannot be reached lists none,
+//!    others of this civilization.
+//! 6. **And what each other civilization lists to it**, of the civilizations its
+//!    `structured_decision_civilizations` reach: this civilization's records of
+//!    them are listed, and through each, by `relay`, that civilization's
+//!    agents. What that civilization lets the record's account list is what
+//!    may be asked there. A civilization that cannot be reached lists none,
 //!    and is said.
 //! 7. **An agent is named by its template and its index**, and where
-//!    it is on another daemon, by the route to that daemon as well.
+//!    it is on another civilization, by the route to that civilization as well.
 //!    Never by its name: a name may be given to another agent, and
 //!    the template and the index never are.
 
 use std::collections::HashMap;
 
 use diverge_sdk::container_proxy::inside::Client;
-use diverge_sdk::daemon::agent_log::Item;
-use diverge_sdk::daemon::endpoints::agents::{list, message};
-use diverge_sdk::daemon::endpoints::daemons;
-use diverge_sdk::daemon::endpoints::logs::server::response::Entry;
-use diverge_sdk::daemon::reference;
+use diverge_sdk::civilization::agent_log::Item;
+use diverge_sdk::civilization::endpoints::agents::{list, message};
+use diverge_sdk::civilization::endpoints::civilizations;
+use diverge_sdk::civilization::endpoints::logs::server::response::Entry;
+use diverge_sdk::civilization::reference;
 use diverge_sdk::shared::containers::structured_decisions::Question;
 use diverge_sdk::shared::relay::Relay;
 use futures_util::StreamExt as _;
@@ -48,7 +48,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::daemon::Daemon;
+use crate::civilization::Civilization;
 
 /// The agent a stage asks: rule 7.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -58,21 +58,21 @@ pub struct Whom {
     pub template: String,
     /// Which of its template's it is.
     pub index: u64,
-    /// The route to the daemon it is on, where that is another: as
+    /// The route to the civilization it is on, where that is another: as
     /// `list_structured_decision_agents` answers it. Absent, it is an
-    /// agent of this daemon.
+    /// agent of this civilization.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay: Option<Relay>,
 }
 
 impl Whom {
-    /// The route to its daemon, where it is on another.
+    /// The route to its civilization, where it is on another.
     pub fn route(&self) -> Option<Relay> {
         self.relay.clone().filter(|relay| !relay.0.is_empty())
     }
 }
 
-/// A route, as text: the ids of the daemons along it.
+/// A route, as text: the ids of the civilizations along it.
 pub fn routed(relay: Option<&Relay>) -> String {
     relay.map(|relay| relay.0.iter().map(ToString::to_string).collect::<Vec<_>>().join("/")).unwrap_or_default()
 }
@@ -84,7 +84,7 @@ pub struct StructuredDecisionAgent {
     pub template: String,
     /// Which of its template's it is.
     pub index: u64,
-    /// The route to the daemon it is on, where that is another: it
+    /// The route to the civilization it is on, where that is another: it
     /// goes with the template and the index, in a stage.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub relay: Option<Relay>,
@@ -103,38 +103,38 @@ impl StructuredDecisionAgent {
     }
 }
 
-/// The agents that may be asked, and the daemons that could not be
+/// The agents that may be asked, and the civilizations that could not be
 /// asked for theirs.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Reached {
     /// The agents.
     pub agents: Vec<StructuredDecisionAgent>,
-    /// Each daemon that listed none because it could not be reached,
+    /// Each civilization that listed none because it could not be reached,
     /// with why.
     pub unreached: Vec<String>,
 }
 
 /// What an agent answered a decision: by question id, the answer as
-/// the daemon's log states it. Rule 2.
+/// the civilization's log states it. Rule 2.
 pub type Answers = HashMap<String, Value>;
 
-/// What decisions are put through: the daemon, or in a test, a fake.
+/// What decisions are put through: the civilization, or in a test, a fake.
 #[derive(Default)]
 pub struct Decisions {
-    /// The daemon, over the connection kept.
-    daemon: Daemon,
-    /// A fake, which a test plays the daemon's part through.
+    /// The civilization, over the connection kept.
+    civilization: Civilization,
+    /// A fake, which a test plays the civilization's part through.
     #[cfg(test)]
     fake: Option<std::sync::Arc<fake::Fake>>,
 }
 
 impl Decisions {
-    /// The agents one daemon lists to this tool: this one, or with
+    /// The agents one civilization lists to this tool: this one, or with
     /// `relay`, another.
     async fn listed(&self, client: &Client, relay: Option<Relay>) -> Result<Vec<StructuredDecisionAgent>, String> {
         let request = list::client::request::Frame { relay: relay.clone(), ..Default::default() };
         let (mut stream, _cancel) = self
-            .daemon
+            .civilization
             .open(client, "the list of agents", |handle| {
                 let request = request.clone();
                 async move { list::client::execute::execute(&handle, &request).await }
@@ -147,46 +147,46 @@ impl Decisions {
                 Some(Ok(list::server::response::Frame::Added(list::server::response::Item::Deleted(_)))) => {}
                 Some(Ok(list::server::response::Frame::Added(list::server::response::Item::Agent(agent)))) => agents.push(StructuredDecisionAgent { template: agent.template, index: agent.index, relay: relay.clone(), name: agent.name, tags: agent.tags }),
                 Some(Ok(list::server::response::Frame::Listed)) => return Ok(agents),
-                // No grant lets the tool list any agent of this daemon: it reaches none.
+                // No grant lets the tool list any agent of this civilization: it reaches none.
                 Some(Ok(list::server::response::Frame::Forbidden)) if relay.is_none() => return Ok(Vec::new()),
-                Some(Ok(list::server::response::Frame::Forbidden)) => return Err("it was refused: this daemon would not relay to it, or it lets this daemon's account list no agent".to_string()),
-                Some(Ok(list::server::response::Frame::Error(error))) => return Err(format!("the daemon could not list the agents: {}", error.0)),
+                Some(Ok(list::server::response::Frame::Forbidden)) => return Err("it was refused: this civilization would not relay to it, or it lets this civilization's account list no agent".to_string()),
+                Some(Ok(list::server::response::Frame::Error(error))) => return Err(format!("the civilization could not list the agents: {}", error.0)),
                 Some(Ok(_)) => {}
-                Some(Err(error)) => return Err(format!("the daemon did not finish listing the agents: {error}")),
-                None => return Err("the daemon ended its list of agents before it was whole".to_string()),
+                Some(Err(error)) => return Err(format!("the civilization did not finish listing the agents: {error}")),
+                None => return Err("the civilization ended its list of agents before it was whole".to_string()),
             }
         }
     }
 
-    /// This daemon's records of the other daemons the tool may relay
+    /// This civilization's records of the other civilizations the tool may relay
     /// to, by id: rule 6.
-    async fn daemons(&self, client: &Client) -> Result<Vec<daemons::DaemonId>, String> {
-        let request = daemons::list::client::request::Frame::default();
+    async fn civilizations(&self, client: &Client) -> Result<Vec<civilizations::CivilizationId>, String> {
+        let request = civilizations::list::client::request::Frame::default();
         let (mut stream, _cancel) = self
-            .daemon
-            .open(client, "the list of daemons", |handle| {
+            .civilization
+            .open(client, "the list of civilizations", |handle| {
                 let request = request.clone();
-                async move { daemons::list::client::execute::execute(&handle, &request).await }
+                async move { civilizations::list::client::execute::execute(&handle, &request).await }
             })
             .await?;
         let mut ids = Vec::new();
         loop {
             match stream.next().await {
-                Some(Ok(daemons::list::server::response::Frame::Added(daemon))) => ids.push(daemon.id),
-                Some(Ok(daemons::list::server::response::Frame::Listed)) => return Ok(ids),
-                // No grant lets the tool list any daemon: it reaches none.
-                Some(Ok(daemons::list::server::response::Frame::Forbidden)) => return Ok(Vec::new()),
-                Some(Ok(daemons::list::server::response::Frame::Error(error))) => return Err(format!("the daemon could not list the other daemons: {}", error.0)),
+                Some(Ok(civilizations::list::server::response::Frame::Added(civilization))) => ids.push(civilization.id),
+                Some(Ok(civilizations::list::server::response::Frame::Listed)) => return Ok(ids),
+                // No grant lets the tool list any civilization: it reaches none.
+                Some(Ok(civilizations::list::server::response::Frame::Forbidden)) => return Ok(Vec::new()),
+                Some(Ok(civilizations::list::server::response::Frame::Error(error))) => return Err(format!("the civilization could not list the other civilizations: {}", error.0)),
                 Some(Ok(_)) => {}
-                Some(Err(error)) => return Err(format!("the daemon did not finish listing the other daemons: {error}")),
-                None => return Err("the daemon ended its list of other daemons before it was whole".to_string()),
+                Some(Err(error)) => return Err(format!("the civilization did not finish listing the other civilizations: {error}")),
+                None => return Err("the civilization ended its list of other civilizations before it was whole".to_string()),
             }
         }
     }
 
-    /// The agents that may be asked, as the daemons have them now:
+    /// The agents that may be asked, as the civilizations have them now:
     /// rules 5 and 6. `others` is whether the template names other
-    /// daemons.
+    /// civilizations.
     pub async fn structured_decision_agents(&self, client: &Client, others: bool) -> Result<Reached, String> {
         #[cfg(test)]
         if let Some(fake) = &self.fake {
@@ -194,10 +194,10 @@ impl Decisions {
         }
         let mut reached = Reached { agents: self.listed(client, None).await?, unreached: Vec::new() };
         if others {
-            for id in self.daemons(client).await? {
+            for id in self.civilizations(client).await? {
                 match self.listed(client, Some(Relay(vec![id]))).await {
                     Ok(agents) => reached.agents.extend(agents),
-                    Err(why) => reached.unreached.push(format!("the daemon {id}: {why}")),
+                    Err(why) => reached.unreached.push(format!("the civilization {id}: {why}")),
                 }
             }
         }
@@ -213,9 +213,9 @@ impl Decisions {
         }
         use message::server::response::Frame;
         // Rule 1.
-        let request = message::client::request::Frame { agent: diverge_sdk::daemon::endpoints::agents::message::client::request::Recipient::Here(reference::Agent::TemplateIndex { template: agent.template.clone(), index: agent.index }), message: message::client::request::Message::StructuredDecisions { content, questions }, watch: Some(true), relay: agent.route(), account: None };
+        let request = message::client::request::Frame { agent: diverge_sdk::civilization::endpoints::agents::message::client::request::Recipient::Here(reference::Agent::TemplateIndex { template: agent.template.clone(), index: agent.index }), message: message::client::request::Message::StructuredDecisions { content, questions }, watch: Some(true), relay: agent.route(), account: None };
         let (mut stream, _cancel) = self
-            .daemon
+            .civilization
             .open(client, "the decision", |handle| {
                 let request = request.clone();
                 async move { message::client::execute::watch(&handle, &request).await }
@@ -235,20 +235,20 @@ impl Decisions {
                 // Rule 3.
                 Some(Ok(Frame::NoStructuredDecisions)) => return Err("that agent's image answers no structured decisions, so it cannot rank".to_string()),
                 Some(Ok(Frame::UnsupportedModalities(lacking))) => return Err(format!("that agent's image does not take what the decision holds: {}. A stage with `images` needs an agent that takes pictures", serde_json::to_string(&lacking).unwrap_or_default())),
-                Some(Ok(Frame::Forbidden)) => return Err("the daemon does not let this tool message that agent: it is not among the template's `structured_decision_agents`, nor on a daemon among its `structured_decision_daemons` that lets it".to_string()),
-                Some(Ok(Frame::NoChat)) => return Err("the daemon answered a decision as though it were a chat message".to_string()),
+                Some(Ok(Frame::Forbidden)) => return Err("the civilization does not let this tool message that agent: it is not among the template's `structured_decision_agents`, nor on a civilization among its `structured_decision_civilizations` that lets it".to_string()),
+                Some(Ok(Frame::NoChat)) => return Err("the civilization answered a decision as though it were a chat message".to_string()),
                 Some(Ok(Frame::Dropped)) => return Err("the agent took the decision, and its run ended with nothing kept of it".to_string()),
-                Some(Ok(Frame::Error(error))) => return Err(format!("the daemon could not put the decision to the agent: {}", error.0)),
+                Some(Ok(Frame::Error(error))) => return Err(format!("the civilization could not put the decision to the agent: {}", error.0)),
                 Some(Ok(_)) => {}
-                Some(Err(error)) => return Err(format!("the connection to the daemon was lost while the agent decided: {error}")),
+                Some(Err(error)) => return Err(format!("the connection to the civilization was lost while the agent decided: {error}")),
                 None if id.is_some() => return Err("the agent's run ended, and it answered nothing".to_string()),
-                None => return Err("the daemon ended the decision before the agent had it".to_string()),
+                None => return Err("the civilization ended the decision before the agent had it".to_string()),
             }
         }
     }
 }
 
-/// The daemon's part, played by a test.
+/// The civilization's part, played by a test.
 #[cfg(test)]
 pub mod fake {
     use std::sync::{Arc, Mutex, PoisonError};
@@ -262,7 +262,7 @@ pub mod fake {
     /// How a fake agent answers a decision's questions.
     pub type Decider = Arc<dyn Fn(&[Question]) -> Result<Answers, String> + Send + Sync>;
 
-    /// A daemon with the agents the test gave it, each of which
+    /// A civilization with the agents the test gave it, each of which
     /// answers as the test says.
     #[derive(Default)]
     pub struct Fake {
@@ -293,9 +293,9 @@ pub mod fake {
     }
 
     impl Decisions {
-        /// What puts decisions through `fake`, and no daemon.
+        /// What puts decisions through `fake`, and no civilization.
         pub fn of(fake: Arc<Fake>) -> Decisions {
-            Decisions { daemon: Daemon::default(), fake: Some(fake) }
+            Decisions { civilization: Civilization::default(), fake: Some(fake) }
         }
     }
 }

@@ -25,7 +25,7 @@
 //! 4. **With both, the tool is [`Mode::Idle`]**, and asks nothing. It
 //!    is told when the account lapses, and looks again.
 //! 5. **A request stands while its need does**, and takes no answer:
-//!    only the need met ends it. One the daemon would not take, or
+//!    only the need met ends it. One the civilization would not take, or
 //!    lost, is made again after [`Pace::later`]. The need is looked at every
 //!    [`Pace::every`], and at once when the tool is told something
 //!    was saved.
@@ -154,7 +154,7 @@ pub fn text(app: bool, agent: Option<&str>, frontend: Option<&str>) -> String {
         None => "open the tool's frontend".to_string(),
     };
     if app {
-        return format!("X-Psychological-Operations has no X App, which every agent's X tool on this daemon calls X with: {place}, and register one by the steps shown there.");
+        return format!("X-Psychological-Operations has no X App, which every agent's X tool on this civilization calls X with: {place}, and register one by the steps shown there.");
     }
     let agent = agent.map_or_else(|| "An agent".to_string(), |name| format!("The agent `{name}`"));
     format!("{agent} is not signed in to X: {place}, sign in as the X account it is to be, and approve the app.")
@@ -348,7 +348,7 @@ mod tests {
 
     #[test]
     fn a_request_is_one_sentence_and_a_link() {
-        assert_eq!(text(true, Some("alice"), Some("diverge://tools/77aa/9f2c/0/frontend")), "X-Psychological-Operations has no X App, which every agent's X tool on this daemon calls X with: [open the tool's frontend](diverge://tools/77aa/9f2c/0/frontend), and register one by the steps shown there.");
+        assert_eq!(text(true, Some("alice"), Some("diverge://tools/77aa/9f2c/0/frontend")), "X-Psychological-Operations has no X App, which every agent's X tool on this civilization calls X with: [open the tool's frontend](diverge://tools/77aa/9f2c/0/frontend), and register one by the steps shown there.");
         assert_eq!(text(false, Some("alice"), Some("diverge://x")), "The agent `alice` is not signed in to X: [open the tool's frontend](diverge://x), sign in as the X account it is to be, and approve the app.");
         assert_eq!(text(false, None, None), "An agent is not signed in to X: open the tool's frontend, sign in as the X account it is to be, and approve the app.");
     }
@@ -445,7 +445,7 @@ mod tests {
     }
 
     #[test]
-    fn a_daemon_that_takes_no_request_is_asked_again_later() {
+    fn a_civilization_that_takes_no_request_is_asked_again_later() {
         block_on(async {
             let Some((state, _x)) = faked("gate_refused").await else { return };
             seed(&state, true, None).await;
@@ -456,7 +456,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(100)).await;
             assert_eq!(asks.texts().len(), 0);
             asks.refusing.store(false, std::sync::atomic::Ordering::SeqCst);
-            until(|| asks.texts().len() == 1, "the request is made once the daemon takes it").await;
+            until(|| asks.texts().len() == 1, "the request is made once the civilization takes it").await;
             gate.abort();
         });
     }

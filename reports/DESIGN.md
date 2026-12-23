@@ -71,7 +71,7 @@ on the operator's machine.
   puts what survives in agents' queues.
 - **A score is one number for each post**, from 0 to 1. A stage keeps
   posts above a threshold, the top few, or both.
-- **A daemon runs the pipelines on their intervals** and wakes agents.
+- **A civilization runs the pipelines on their intervals** and wakes agents.
 - **Writes are metered and never approved.** Each agent has a quota of
   tool calls for each hour, and does a thing to a post once.
 - **X saying to wait is not handled**, and neither is what a call
@@ -99,7 +99,7 @@ on the operator's machine.
   "x_api": true,
   "psyops": true,
   "structured_decision_agents": { "any_tags": ["structured-decisions"] },
-  "structured_decision_daemons": { "ids": ["3xK9qT0aB2c"] },
+  "structured_decision_civilizations": { "ids": ["3xK9qT0aB2c"] },
   "quota_usd": 2.5,
   "requests": [{ "accounts": "any" }]
 }
@@ -112,15 +112,15 @@ on the operator's machine.
   there. Two tools are of neither, and every agent has them: the
   status, and the one that asks for credits. With both `false` those
   two are all there is, which is allowed. With `psyops` `false` the
-  tool asks the daemon for nothing over agents or daemons.
-- **`structured_decision_agents`** says which agents of this daemon
+  tool asks the civilization for nothing over agents or civilizations.
+- **`structured_decision_agents`** says which agents of this civilization
   the tool may send a structured decision to: a reach over agents, by
   tags or by a list. A pipeline's stage names one of them. It is
   required, and a list of none reaches none.
-- **`structured_decision_daemons`** says which other daemons' agents
-  it may ask as well: a reach over this daemon's records of them. It
+- **`structured_decision_civilizations`** says which other civilizations' agents
+  it may ask as well: a reach over this civilization's records of them. It
   is required, and a list of none, `{"ids": []}`, reaches none. The
-  request is relayed, and the other daemon judges it as the account
+  request is relayed, and the other civilization judges it as the account
   its record names.
 - **`quota_usd`** is how many US dollars the agent may spend at X in
   any 24 hours. It is required, so that nobody spends by leaving it
@@ -129,10 +129,10 @@ on the operator's machine.
   and a reach, as the grok bot agent's argument of that name is. It is
   required, and an empty list asks nobody.
 
-### What it asks of the daemon
+### What it asks of the civilization
 
 - To send a message to, and to list, the agents `structured_decision_agents` reaches.
-- To relay to, and to list, the daemons `structured_decision_daemons`
+- To relay to, and to list, the civilizations `structured_decision_civilizations`
   reaches.
 - To make a request of whoever `requests` reach.
 
@@ -144,7 +144,7 @@ The tool reads two things, each from where it will be kept.
 
 | What | Where | Shared by |
 |---|---|---|
-| The X App: its client id and secret | the image's database, table `x_app` | every tool of the image on the daemon |
+| The X App: its client id and secret | the image's database, table `x_app` | every tool of the image on the civilization |
 | The account: its X id, its handle, its tokens, when they expire, their scopes | this tool's database, table `x_account` | nothing |
 
 - **The frontend fills both**, when a person is done there: see
@@ -322,13 +322,13 @@ come, so each is made relative before they are weighed.
 
 ### What the agent is sent
 
-A structured decision is the daemon's own: a prompt, and questions,
+A structured decision is the civilization's own: a prompt, and questions,
 each answered with numbers and never with words.
 
 - **`score`** is one `score` question for each post, which is the
   structured decision of that name. The question is
   the post; its levels are the decision's `levels`. The agent answers a
-  probability for each level, and the daemon's log states the score:
+  probability for each level, and the civilization's log states the score:
   each level's position weighed by its probability. Divided by the last
   position, that is the post's score.
 - **`rank`** is one `choice` question for each pool. Its options are
@@ -372,9 +372,9 @@ each answered with numbers and never with words.
 ### The agent that ranks
 
 - **It is one the template's `structured_decision_agents` reaches**,
-  or one a daemon of its `structured_decision_daemons` lists to the
+  or one a civilization of its `structured_decision_civilizations` lists to the
   tool. It is named in the structured decision by its template and its index, with
-  the route to its daemon where that is another, and never by its
+  the route to its civilization where that is another, and never by its
   name: a name may be given to another agent. Another is refused when
   the psyop is set, and `list_structured_decision_agents` answers who
   can be named.
@@ -382,7 +382,7 @@ each answered with numbers and never with words.
   are today, Objective-Superintelligence does, by putting the decision
   to voter agents and weighing their votes, and Python-Agent does, by a
   script. The model loops `cc`, `codex`, `openrouter`, `lone` and
-  `hermes` do not, and the daemon refuses a decision sent to one.
+  `hermes` do not, and the civilization refuses a decision sent to one.
 - **A decision waits for that agent to be idle**, runs alone, and is
   no turn of its conversation. A sleeping agent is started by it.
 - **The tool watches for the answer**: it reads the agent's log from
@@ -393,10 +393,10 @@ each answered with numbers and never with words.
 
 - **An agent that cannot be asked fails its structured decision at
   once**, with why: it answers no structured decisions, it takes no
-  pictures, or the daemon does not let the tool reach it.
+  pictures, or the civilization does not let the tool reach it.
 - **An agent whose run ends with no answer** fails its structured
   decision.
-- **An answer is checked**, since the daemon checks none: one that
+- **An answer is checked**, since the civilization checks none: one that
   leaves a question out, or gives a number of probabilities that is
   not the number of levels, fails its structured decision.
 - **A stage fails where every one of its structured decisions does.**
@@ -610,7 +610,7 @@ App's balance, and when it is gone X refuses every agent's calls.
 - **Kept without end:** what was done to which post and user, and what
   each psyop delivered. Each is an id a row, and the second goes when
   its psyop is removed.
-- **A new release of the image begins with nothing.** The daemon keeps
+- **A new release of the image begins with nothing.** The civilization keeps
   an image's database for that image's digest, and an agent's tool's
   database for a template made of it. So a release loses the X App,
   the account, the psyops and the queue, and each must be given again.
@@ -646,7 +646,7 @@ App's balance, and when it is gone X refuses every agent's calls.
 | A quota of tool calls for each hour | A quota of dollars for any 24 hours |
 | Psyops run on their intervals | A psyop runs when its agent runs it |
 | No waiting when X limits | A read says until when, and a pipeline waits |
-| The daemon's wake-up | The answer of the call |
+| The civilization's wake-up | The answer of the call |
 
 ## 12. The frontend
 

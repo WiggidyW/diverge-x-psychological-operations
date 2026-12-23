@@ -181,7 +181,7 @@ pub struct StructuredDecision {
     /// count: 2 and 1 are as 4 and 2.
     pub weight: f64,
     /// The agent it asks, as `{"template": …, "index": …}`, with its
-    /// `relay` where it is on another daemon: one that
+    /// `relay` where it is on another civilization: one that
     /// `list_structured_decision_agents` answers, named as it is
     /// there.
     pub agent: Whom,
@@ -429,7 +429,7 @@ fn running(state: &State, name: &str) -> bool {
     state.running.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains_key(name)
 }
 
-/// The agents a stage may ask: what the daemons list to the tool, less
+/// The agents a stage may ask: what the civilizations list to the tool, less
 /// the agent the tool is of. That agent is the one that runs the
 /// stage, and a decision put to it would wait for it to be idle, which
 /// it is not until the stage has answered.
@@ -449,7 +449,7 @@ pub async fn set(state: &State, name: &str, psyop: Psyop, now: DateTime<Utc>) ->
     if !asked.is_empty() {
         let reached = reached(state).await?;
         if let Some(stranger) = asked.into_iter().find(|agent| !reached.agents.iter().any(|known| known.is(agent))) {
-            let unreached = if reached.unreached.is_empty() { String::new() } else { format!(". Some daemons could not be asked for their agents: {}", reached.unreached.join("; ")) };
+            let unreached = if reached.unreached.is_empty() { String::new() } else { format!(". Some civilizations could not be asked for their agents: {}", reached.unreached.join("; ")) };
             return Err(format!("a stage names the agent {}, which is not one of this tool's structured decision agents: `list_structured_decision_agents` answers who can be named{unreached}", serde_json::to_string(stranger).unwrap_or_default()));
         }
     }
@@ -532,17 +532,17 @@ pub async fn remove(state: &State, name: &str) -> Result<Value, String> {
 }
 
 /// `list_structured_decision_agents`: the agents a stage may ask, as
-/// the daemons have them now: this daemon's first, and then each
-/// other daemon's.
+/// the civilizations have them now: this civilization's first, and then each
+/// other civilization's.
 pub async fn structured_decision_agents(state: &State, asked: Asked<'_>) -> Result<Value, String> {
     let reached = reached(state).await?;
-    // An agent's place in the list: its daemon's route, its template, its index.
+    // An agent's place in the list: its civilization's route, its template, its index.
     let place = |known: &StructuredDecisionAgent| (routed(known.relay.as_ref()), known.template.clone(), known.index);
     let mut all = reached.agents;
     all.sort_by_key(place);
     // And it is named, as a place, `template:index`, with `@` and its route where it has one.
     let named = |cursor: &str| -> Result<(String, String, u64), String> {
-        let no = || format!("`{cursor}` names no agent: one is `template:index`, or `template:index@relay` on another daemon");
+        let no = || format!("`{cursor}` names no agent: one is `template:index`, or `template:index@relay` on another civilization");
         let (agent, route) = cursor.split_once('@').unwrap_or((cursor, ""));
         let (template, index) = agent.rsplit_once(':').ok_or_else(no)?;
         Ok((route.to_string(), template.to_string(), index.parse().map_err(|_| no())?))
@@ -691,7 +691,7 @@ pub mod tests {
             assert!(set(&state, "a", psyop(ranked.clone()), at(1)).await.expect_err("no agent").contains("is not one of this tool's structured decision agents"));
             state.decisions_fake().structured_decision_agents.lock().expect("the fake").push(judge());
             assert_eq!(set(&state, "a", psyop(ranked), at(1)).await, Ok(json!({ "name": "a", "replaced": false, "max_cost": 0.5 })));
-            // One of the same template and index on another daemon is another agent.
+            // One of the same template and index on another civilization is another agent.
             let elsewhere = json!({ "sources": [{ "type": "timeline" }], "stages": [{ "structured_decisions": [{ "type": "rank", "weight": 1, "agent": { "template": "aa11", "index": 0, "relay": ["3xK9"] }, "instructions": "Which?" }] }] });
             assert!(set(&state, "a", psyop(elsewhere.clone()), at(2)).await.expect_err("no agent").contains("is not one of this tool's structured decision agents"));
             state.decisions_fake().structured_decision_agents.lock().expect("the fake").push(StructuredDecisionAgent { relay: Some(serde_json::from_value(json!(["3xK9"])).expect("a route")), ..judge() });
@@ -701,7 +701,7 @@ pub mod tests {
                 { "template": "aa11", "index": 0, "name": "judge", "tags": ["structured-decisions"] },
                 { "template": "aa11", "index": 0, "relay": ["3xK9"], "name": "judge", "tags": ["structured-decisions"] }
             ]));
-            // The agent the tool is of is never one of them, though the daemon lists it: it is the one waiting.
+            // The agent the tool is of is never one of them, though the civilization lists it: it is the one waiting.
             state.decisions_fake().structured_decision_agents.lock().expect("the fake").push(StructuredDecisionAgent { template: "9f2c".to_string(), index: 0, relay: None, name: Some("alice".to_string()), tags: Vec::new() });
             assert_eq!(structured_decision_agents(&state, Asked::default()).await.expect("listed")["structured_decision_agents"].as_array().expect("agents").len(), 2);
             let itself = json!({ "sources": [{ "type": "timeline" }], "stages": [{ "structured_decisions": [{ "type": "rank", "weight": 1, "agent": { "template": "9f2c", "index": 0 }, "instructions": "Which?" }] }] });

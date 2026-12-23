@@ -15,7 +15,7 @@
 //!    which it cuts off: its frontend shows X, as it does when idle,
 //!    and a panel with a Save button.
 //! 3. **A request stands while it waits**: one sentence and a link,
-//!    made again where the daemon let it go. A reply ends the wait,
+//!    made again where the civilization let it go. A reply ends the wait,
 //!    and what is saved is counted at once: enough, the gather goes
 //!    on, and its answer holds the reply; short, the gather is an
 //!    error that holds it. Nothing is read from X for the count.

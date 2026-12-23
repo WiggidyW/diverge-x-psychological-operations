@@ -120,7 +120,7 @@ pub fn text(agent: Option<&str>, has: Mills, minimum: Mills, frontend: Option<&s
         None => "open the tool's frontend".to_string(),
     };
     format!(
-        "{agent} needs {} US dollars of credits added to the X App, which every agent's X tool on this daemon spends from: its balance is {}, and {} is wanted. {place}, and buy them in X's developer console, which is shown there. A reply ends the wait, and is given to the agent.",
+        "{agent} needs {} US dollars of credits added to the X App, which every agent's X tool on this civilization spends from: its balance is {}, and {} is wanted. {place}, and buy them in X's developer console, which is shown there. A reply ends the wait, and is given to the agent.",
         usd(minimum - has),
         usd(has),
         usd(minimum)
@@ -350,7 +350,7 @@ mod tests {
         }
         assert_eq!(
             text(Some("alice"), 100, 500, Some("diverge://tools/77aa/9f2c/0/frontend")),
-            "The agent `alice` needs 0.4 US dollars of credits added to the X App, which every agent's X tool on this daemon spends from: its balance is 0.1, and 0.5 is wanted. [open the tool's frontend](diverge://tools/77aa/9f2c/0/frontend), and buy them in X's developer console, which is shown there. A reply ends the wait, and is given to the agent."
+            "The agent `alice` needs 0.4 US dollars of credits added to the X App, which every agent's X tool on this civilization spends from: its balance is 0.1, and 0.5 is wanted. [open the tool's frontend](diverge://tools/77aa/9f2c/0/frontend), and buy them in X's developer console, which is shown there. A reply ends the wait, and is given to the agent."
         );
         // Rule 6: what an error says of a reply.
         assert_eq!(asks::replied(&[]), "Their reply says nothing.");

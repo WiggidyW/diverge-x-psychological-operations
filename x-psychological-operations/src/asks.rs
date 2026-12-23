@@ -1,7 +1,7 @@
-//! A request made of people, through the daemon: made, heard, and
+//! A request made of people, through the civilization: made, heard, and
 //! withdrawn.
 //!
-//! The daemon keeps a request for exactly as long as the scope that
+//! The civilization keeps a request for exactly as long as the scope that
 //! made it is open, and stores none. So a request stands for as long
 //! as its [`Standing`] is held.
 //!
@@ -12,22 +12,22 @@
 //!    It takes an answer only where whoever asks reads one: the
 //!    requests for credits and for For You posts. The rest take none.
 //! 2. **It stands until someone answers it, it is withdrawn, or it is
-//!    over**: the daemon would not take it, it reached nobody, or it
+//!    over**: the civilization would not take it, it reached nobody, or it
 //!    was lost. What an answer says is given to whoever asked, who
 //!    may read it or not.
 //! 3. **The link to the tool's frontend is Diverge's own**: it names
 //!    the tool by its tool template and the agent it is of, and
-//!    names no daemon, so it is read against the daemon the request
+//!    names no civilization, so it is read against the civilization the request
 //!    came from.
 
 use diverge_sdk::container_proxy::inside::Client;
-use diverge_sdk::daemon::client::Cancel;
-use diverge_sdk::daemon::endpoints::requests::create;
-use diverge_sdk::daemon::link::{self, Link, Tab, Target};
+use diverge_sdk::civilization::client::Cancel;
+use diverge_sdk::civilization::endpoints::requests::create;
+use diverge_sdk::civilization::link::{self, Link, Tab, Target};
 use futures_util::StreamExt as _;
 use rmcp::model::ContentBlock;
 
-use crate::daemon::Daemon;
+use crate::civilization::Civilization;
 use crate::state::Own;
 
 /// How a request that stood came to stand no longer: rule 2.
@@ -41,9 +41,9 @@ pub enum Ended {
 
 /// A request that stands: rule 2.
 pub enum Standing {
-    /// One the daemon holds: what it says of it, and what withdraws
+    /// One the civilization holds: what it says of it, and what withdraws
     /// it.
-    Daemon(create::client::execute::ExecuteStream, Cancel),
+    Civilization(create::client::execute::ExecuteStream, Cancel),
     /// One a test's fake holds: how it ends, and what marks it
     /// withdrawn when it is let go.
     #[cfg(test)]
@@ -56,18 +56,18 @@ pub fn frontend(own: &Own) -> Option<String> {
     Link::new(Target::Tool { template: own.template.clone(), agent: Some(agent) }, Tab::Frontend).map(|link| link.to_string())
 }
 
-/// What requests are made through: the daemon, or in a test, a fake.
+/// What requests are made through: the civilization, or in a test, a fake.
 #[derive(Default)]
 pub struct Asks {
-    /// The daemon, over the connection kept.
-    daemon: Daemon,
-    /// A fake, which a test plays the daemon's part through.
+    /// The civilization, over the connection kept.
+    civilization: Civilization,
+    /// A fake, which a test plays the civilization's part through.
     #[cfg(test)]
     fake: Option<std::sync::Arc<fake::Fake>>,
 }
 
 impl Asks {
-    /// Rule 1: the request, made. Nothing where the daemon was not
+    /// Rule 1: the request, made. Nothing where the civilization was not
     /// reached, or would not open it.
     pub async fn ask(&self, client: &Client, text: &str, respondable: bool) -> Option<Standing> {
         #[cfg(test)]
@@ -76,13 +76,13 @@ impl Asks {
         }
         let request = create::client::request::Frame { request: vec![ContentBlock::text(text)], to: create::client::request::To::All, respondable, relay: None };
         let opened = self
-            .daemon
+            .civilization
             .open(client, "the request", |handle| {
                 let request = request.clone();
                 async move { create::client::execute::execute(&handle, &request).await }
             })
             .await;
-        opened.ok().map(|(stream, cancel)| Standing::Daemon(stream, cancel))
+        opened.ok().map(|(stream, cancel)| Standing::Civilization(stream, cancel))
     }
 }
 
@@ -104,7 +104,7 @@ pub fn replied(reply: &[ContentBlock]) -> String {
 /// Rule 2: a request's end, waited for.
 pub async fn heard(standing: &mut Standing) -> Ended {
     match standing {
-        Standing::Daemon(stream, _) => loop {
+        Standing::Civilization(stream, _) => loop {
             match stream.next().await {
                 Some(Ok(create::server::response::Frame::Created(_))) => {}
                 Some(Ok(create::server::response::Frame::Responded(responded))) => return Ended::Answered(responded.response),
@@ -119,7 +119,7 @@ pub async fn heard(standing: &mut Standing) -> Ended {
 /// Rule 2: a request, withdrawn.
 pub async fn withdraw(standing: Standing) {
     match standing {
-        Standing::Daemon(_, cancel) => {
+        Standing::Civilization(_, cancel) => {
             let _ = cancel.cancel().await;
         }
         // Let go, which is what withdraws it: see `fake::Held`.
@@ -128,7 +128,7 @@ pub async fn withdraw(standing: Standing) {
     }
 }
 
-/// The daemon's part, played by a test.
+/// The civilization's part, played by a test.
 #[cfg(test)]
 pub mod fake {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -139,7 +139,7 @@ pub mod fake {
     use super::*;
 
     /// A request the fake holds. Letting go of it withdraws it, as
-    /// letting go of the daemon's does.
+    /// letting go of the civilization's does.
     pub struct Held(Arc<Fake>, usize);
 
     impl Drop for Held {
@@ -160,13 +160,13 @@ pub mod fake {
         pub withdrawn: bool,
     }
 
-    /// A daemon that makes every request, unless told to take none,
+    /// A civilization that makes every request, unless told to take none,
     /// and ends each only as the test says.
     #[derive(Default)]
     pub struct Fake {
         /// Every request made, in order.
         pub made: Mutex<Vec<Made>>,
-        /// Whether the daemon takes no request.
+        /// Whether the civilization takes no request.
         pub refusing: AtomicBool,
     }
 
@@ -204,9 +204,9 @@ pub mod fake {
     }
 
     impl Asks {
-        /// What asks through `fake`, and no daemon.
+        /// What asks through `fake`, and no civilization.
         pub fn of(fake: Arc<Fake>) -> Asks {
-            Asks { daemon: Daemon::default(), fake: Some(fake) }
+            Asks { civilization: Civilization::default(), fake: Some(fake) }
         }
     }
 }
@@ -217,7 +217,7 @@ mod tests {
 
     #[test]
     fn the_link_names_the_tool_by_its_template_and_its_agent() {
-        let own = Own { agent: serde_json::from_value(serde_json::json!({ "template": "9f2c", "index": 3, "name": "alice" })).expect("an agent"), template: "77aa".to_string(), structured_decision_agents: serde_json::from_value(serde_json::json!("any")).expect("a reach"), structured_decision_daemons: serde_json::from_value(serde_json::json!({ "ids": [] })).expect("a reach"), quota: 1000, x_api: true, psyops: true };
+        let own = Own { agent: serde_json::from_value(serde_json::json!({ "template": "9f2c", "index": 3, "name": "alice" })).expect("an agent"), template: "77aa".to_string(), structured_decision_agents: serde_json::from_value(serde_json::json!("any")).expect("a reach"), structured_decision_civilizations: serde_json::from_value(serde_json::json!({ "ids": [] })).expect("a reach"), quota: 1000, x_api: true, psyops: true };
         assert_eq!(frontend(&own).as_deref(), Some("diverge://tools/77aa/9f2c/3/frontend"));
     }
 }

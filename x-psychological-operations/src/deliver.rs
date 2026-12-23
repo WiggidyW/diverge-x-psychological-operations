@@ -30,7 +30,7 @@
 //!    panel that holds the post's text.
 //! 8. **A request stands while it is in the mode**, as the X App's
 //!    and the account's do: one sentence and a link. It takes no
-//!    answer, and is made again where the daemon let it go and posts
+//!    answer, and is made again where the civilization let it go and posts
 //!    still wait.
 //! 9. **One that joins meanwhile joins, and begins no timer**: the
 //!    person who is posting comes to it.
@@ -416,7 +416,7 @@ mod tests {
             let before = since(instance).await.expect("read");
             put(&state, Kind::Reply, "12", "yes", "why", Utc::now()).await.expect("kept");
             assert_eq!((since(instance).await.expect("read"), mode(&state)), (before, Mode::Deliver));
-            // Rule 8: it takes no answer; let go by the daemon while posts wait, it is made again, of what waits then.
+            // Rule 8: it takes no answer; let go by the civilization while posts wait, it is made again, of what waits then.
             assert!(!asks.respondable(0));
             asks.end(0, Ended::Over);
             until(|| asks.texts().len() == 2, "the request is made again").await;

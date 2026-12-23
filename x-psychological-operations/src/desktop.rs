@@ -14,7 +14,7 @@
 //!    sign in before it is time.
 //! 2. **The display is `Xvnc`**, display [`DISPLAY`], serving VNC on
 //!    the loopback at [`VNC_PORT`] with no password: the frontend is
-//!    the only way to it, and the daemon's `frontend` grant is its
+//!    the only way to it, and the civilization's `frontend` grant is its
 //!    gate. It is shared, so every open page sees the one desktop.
 //! 3. **A window manager, `openbox`, and nothing else**: no session
 //!    bus, no panel. It opens the browser's window maximized and with

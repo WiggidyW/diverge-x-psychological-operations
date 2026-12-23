@@ -25,7 +25,7 @@ mod balance;
 mod cache;
 mod credentials;
 mod credits;
-mod daemon;
+mod civilization;
 mod decisions;
 mod deliver;
 mod desktop;

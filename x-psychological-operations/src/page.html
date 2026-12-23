@@ -175,7 +175,7 @@ async function act(path, given, said, button) {
 
 function x_app(of) {
   title.textContent = "Register the X App";
-  body.append(make("p", "This is done once, for every agent's X tool on this daemon. X bills the account that registers the app for what the agents read and write, so it needs credit there."));
+  body.append(make("p", "This is done once, for every agent's X tool on this civilization. X bills the account that registers the app for what the agents read and write, so it needs credit there."));
   const steps = make("ol");
   steps.append(step("**Sign in** to X's developer console, in the browser here, as the account that is to own the app."));
   const what = step("If it asks what you will use X's API for: any **account name**, this as the **use case**, the three boxes ticked, and **Submit**.");
@@ -293,7 +293,7 @@ function dollars(amount) {
 // the app is asked for or taken here.
 function credits(of, agent) {
   title.textContent = "Add X API credits";
-  body.append(make("p", `${agent || "An agent"} would spend more at X than the X App has left. Every agent's X tool on this daemon spends from the app's one balance.`));
+  body.append(make("p", `${agent || "An agent"} would spend more at X than the X App has left. Every agent's X tool on this civilization spends from the app's one balance.`));
   body.append(make("div", `Add ${dollars(of.add)}. The balance is ${dollars(of.balance)}, and ${dollars(of.minimum)} is wanted.`, "good"));
   const steps = make("ol");
   steps.append(step("The browser here is X's developer console. Where it asks, **sign in** as the account that registered the app."));
@@ -312,7 +312,7 @@ function credits(of, agent) {
 
 function waiting() {
   title.textContent = "The X App is being registered";
-  body.append(make("p", "Another agent's tool on this daemon is asking for the X App, which all of them share. Open that one's frontend to register it."));
+  body.append(make("p", "Another agent's tool on this civilization is asking for the X App, which all of them share. Open that one's frontend to register it."));
   body.append(make("p", "There is nothing to do here until then, so no browser is shown. This page goes on by itself once the app is saved, and asks you to sign this agent in."));
 }
 

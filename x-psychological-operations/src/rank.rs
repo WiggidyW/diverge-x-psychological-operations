@@ -20,7 +20,7 @@
 //!    many posts its pool had, divided by `pool`, so that an even
 //!    split is `1 / pool` in every pool. Its score is the mean of its
 //!    rounds.
-//! 5. **An answer is checked**, since the daemon checks none: one
+//! 5. **An answer is checked**, since the civilization checks none: one
 //!    that leaves a question out, or gives a number of probabilities
 //!    that is not the number of levels, fails its structured
 //!    decision.
@@ -160,7 +160,7 @@ async fn levelled(state: &State, decision: &StructuredDecision, posts: &[Post]) 
             if probabilities.len() != levels.len() {
                 return Err(format!("the agent's answer of the post {} has {} probabilities, and there are {} levels", post.id, probabilities.len(), levels.len()));
             }
-            // The level's place, weighed by its probability, as the daemon reckons it.
+            // The level's place, weighed by its probability, as the civilization reckons it.
             let place = answer.get("score").and_then(Value::as_f64).unwrap_or_else(|| probabilities.iter().enumerate().map(|(place, probability)| real(place) * probability).sum());
             scored.push(Scored { post: post.clone(), score: (place / real(levels.len() - 1)).clamp(0.0, 1.0) });
         }

@@ -4,7 +4,7 @@
 //!
 //! 1. **The X App is the image's**: its client id and secret are in
 //!    the image's database, table `x_app`, and every tool of the image
-//!    on the daemon uses the one App. The newest row is the App.
+//!    on the civilization uses the one App. The newest row is the App.
 //! 2. **The account is the tool's**: its X id, its handle and its
 //!    tokens are in the instance's database, table `x_account`, in one
 //!    row.
