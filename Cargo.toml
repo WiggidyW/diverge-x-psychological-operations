@@ -1,16 +1,20 @@
-# X-Psychological-Operations: a tool an agent reads and writes on X
-# with, and ranks posts with. Its one member is its image.
-[workspace]
-resolver = "3"
-members = ["x-psychological-operations"]
-
-[workspace.package]
+# The image `x-psychological-operations`: the tool an agent reads and
+# writes on X with, and ranks posts with.
+[package]
+name = "x-psychological-operations"
+publish = false
+# The image's version: what a release tags it with.
+version = "1.0.5"
 edition = "2024"
 authors = ["Ronald Lewis Riggles III"]
 license = "MIT"
 repository = "https://github.com/WiggidyW/diverge-x-psychological-operations"
 
-[workspace.dependencies]
+[[bin]]
+name = "x-psychological-operations"
+path = "src/main.rs"
+
+[dependencies]
 diverge-sdk = { version = "1.1.0" }
 axum = { version = "0.8.9", features = ["ws"] }
 base64 = { version = "0.22.1" }
@@ -25,6 +29,6 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
 sha2 = { version = "0.10.9" }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "chrono", "json"] }
+tokio = { version = "1.54.1", default-features = false, features = ["fs", "io-util", "net", "process", "rt-multi-thread", "sync", "macros", "time"] }
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect", "handshake"] }
-tokio = { version = "1.54.1", default-features = false, features = ["fs", "io-util", "net", "process", "rt-multi-thread", "sync"] }
 tower-http = { version = "0.6.11", default-features = false, features = ["fs"] }

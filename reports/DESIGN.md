@@ -9,7 +9,7 @@ themselves are in [TOOLS.md](TOOLS.md).
 A person registers the X App and signs an account in through the
 tool's frontend, which is a browser: see
 [the frontend](#12-the-frontend). The image's own document,
-`x-psychological-operations/.diverge/DIVERGE.md`, states each part as
+`.diverge/DIVERGE.md`, states each part as
 it is built.
 
 Statements about the old plugin come from its source

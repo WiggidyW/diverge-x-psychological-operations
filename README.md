@@ -8,8 +8,7 @@ not X's, and X does not endorse it.
 | | |
 |---|---|
 | **Image** | [`registry.diverge.network/ronald/x-psychological-operations`](https://diverge.network/registry/ronald/x-psychological-operations) |
-| **Folder** | [`x-psychological-operations`](x-psychological-operations) |
-| **Document** | [`x-psychological-operations/.diverge/DIVERGE.md`](x-psychological-operations/.diverge/DIVERGE.md) |
+| **Document** | [`.diverge/DIVERGE.md`](.diverge/DIVERGE.md) |
 | **Design** | [`reports/DESIGN.md`](reports/DESIGN.md), [`reports/TOOLS.md`](reports/TOOLS.md) |
 
 An agent's tool is one X account. Through it the agent reads X and
@@ -51,12 +50,12 @@ structured decision, and put what passes in the agent's queue.
   in as the agent's account.
 - **The browser runs only while a person has the frontend open.**
 
-The [document](x-psychological-operations/.diverge/DIVERGE.md) says
+The [document](.diverge/DIVERGE.md) says
 the rest.
 
 ## Building and testing
 
 ```sh
 cargo test --locked
-podman build -f x-psychological-operations/Containerfile .
+podman build -f Containerfile .
 ```

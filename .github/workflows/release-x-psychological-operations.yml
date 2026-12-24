@@ -1,7 +1,7 @@
 # Releases X-Psychological-Operations's image, `x-psychological-operations`, to registry.diverge.network,
 # by hand: Actions, this workflow, Run workflow.
 #
-# Its version is the `version` of `x-psychological-operations/Cargo.toml`. It is tagged
+# Its version is the `version` of `Cargo.toml`. It is tagged
 # with that and with `latest`. What it does is `release-image.yml`.
 
 name: release x-psychological-operations
@@ -23,4 +23,4 @@ jobs:
     uses: ./.github/workflows/release-image.yml
     with:
       image: x-psychological-operations
-      folder: x-psychological-operations
+      folder: .
