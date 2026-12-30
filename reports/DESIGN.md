@@ -98,10 +98,14 @@ on the operator's machine.
 {
   "x_api": true,
   "psyops": true,
-  "structured_decision_agents": { "any_tags": ["structured-decisions"] },
-  "structured_decision_civilizations": { "ids": ["3xK9qT0aB2c"] },
+  "structured_decision_agents": { "instances": [], "tags": ["structured-decisions"] },
+  "structured_decision_civilizations": { "ids": ["3xK9qT0aB2c"], "tags": [] },
   "quota_usd": 2.5,
-  "requests": [{ "accounts": "any" }]
+  "requests": {
+    "accounts": { "identities": [], "tags": ["people"] },
+    "agents": { "instances": [], "tags": [] },
+    "tools": { "instances": [], "tags": [] }
+  }
 }
 ```
 
@@ -114,27 +118,33 @@ on the operator's machine.
   two are all there is, which is allowed. With `psyops` `false` the
   tool asks the civilization for nothing over agents or civilizations.
 - **`structured_decision_agents`** says which agents of this civilization
-  the tool may send a structured decision to: a reach over agents, by
-  tags or by a list. A pipeline's stage names one of them. It is
-  required, and a list of none reaches none.
+  the tool may send a structured decision to: those listed, and
+  those that carry any one of the tags. A pipeline's stage names one of
+  them. Both lists are required, and with both empty it is none.
 - **`structured_decision_civilizations`** says which other civilizations' agents
-  it may ask as well: a reach over this civilization's records of them. It
-  is required, and a list of none, `{"ids": []}`, reaches none. The
-  request is relayed, and the other civilization judges it as the account
-  its record names.
+  it may ask as well: by the ids of this civilization's records
+  of them, and by those records' tags. Both lists are required, and with
+  both empty it is none. The request is relayed, and the other
+  civilization judges it as the account its record names.
 - **`quota_usd`** is how many US dollars the agent may spend at X in
   any 24 hours. It is required, so that nobody spends by leaving it
   out. See [the quota](#the-quota).
-- **`requests`** says whom the tool may ask to set it up: each a kind
-  and a reach, as the grok bot agent's argument of that name is. It is
-  required, and an empty list asks nobody.
+- **`requests`** says whom the tool may ask for what only a person can
+  do: accounts, agents and tools, each by a list and by tags. Every list
+  is required, and with all of them empty nobody is asked.
+- **The civilization does not hold the tool to these.** It authorizes each
+  request by the template's `authorizer`, and shows the tool whatever it
+  asks for. So the tool asks only for what its arguments name, and never
+  with an empty filter, which is everything.
 
 ### What it asks of the civilization
 
-- To send a message to, and to list, the agents `structured_decision_agents` reaches.
-- To relay to, and to list, the civilizations `structured_decision_civilizations`
-  reaches.
-- To make a request of whoever `requests` reach.
+- To list the agents `structured_decision_agents` names, and to send one a
+  structured decision.
+- To list its records of the civilizations `structured_decision_civilizations`
+  names, and to relay those two requests to them.
+- To make a request of those `requests` names. One the authorizer refuses
+  is the last the tool makes until it next starts, and the agent is told.
 
 Nothing else: the tool sends its own agent no message.
 
@@ -371,13 +381,16 @@ each answered with numbers and never with words.
 
 ### The agent that ranks
 
-- **It is one the template's `structured_decision_agents` reaches**,
+- **It is one the template's `structured_decision_agents` names**,
   or one a civilization of its `structured_decision_civilizations` lists to the
   tool. It is named in the structured decision by its template and its index, with
   the route to its civilization where that is another, and never by its
   name: a name may be given to another agent. Another is refused when
   the psyop is set, and `list_structured_decision_agents` answers who
-  can be named.
+  can be named. It is looked at again
+  at every step of a run: a psyop that names an agent it may no longer ask
+  is refused, before anything is spent, until it is set with another or
+  that one may be asked again. A run that was begun is kept.
 - **Its image must answer structured decisions.** Of the agents there
   are today, Objective-Superintelligence does, by putting the decision
   to voter agents and weighing their votes, and Python-Agent does, by a
