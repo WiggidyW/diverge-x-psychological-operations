@@ -44,7 +44,6 @@
 //!     stopped before it ran out finds it when it next starts.
 
 use std::io::Write as _;
-use std::sync::PoisonError;
 use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
@@ -58,6 +57,9 @@ use crate::read::said;
 use crate::state::{Shared, State};
 use crate::store::failed;
 use crate::x::client::Failure;
+
+/// Why people are asked, for whoever authorizes it.
+const WHY: &str = "To ask people to post what waits in the agent's write queue.";
 
 /// What X's reason holds, where the refusal is the one kept: rule 1.
 pub const REASON: &str = "not allowed because";
@@ -264,7 +266,7 @@ async fn due(state: &State, instance: &PgPool) -> Result<(), String> {
 async fn asked(state: &State, instance: &PgPool) -> Result<(), String> {
     let own = state.own()?;
     let frontend = asks::frontend(own);
-    let mut asking = Asking::begun(false);
+    let mut asking = Asking::begun(false, WHY);
     let outcome = loop {
         // Rule 10.
         if *state.mode.borrow() != Mode::Deliver {
@@ -277,14 +279,13 @@ async fn asked(state: &State, instance: &PgPool) -> Result<(), String> {
         };
         // The browser follows the front one: the desktop looks again
         // when the mode is told, changed or not.
-        let moved = {
-            let mut at = state.front.lock().unwrap_or_else(PoisonError::into_inner);
+        let moved = state.front.send_if_modified(|at| {
             let moved = at.as_deref() != Some(front.post_id.as_str());
             if moved {
                 *at = Some(front.post_id.clone());
             }
             moved
-        };
+        });
         if moved {
             state.mode.send_modify(|_| {});
         }
@@ -318,7 +319,7 @@ async fn pass(state: &State) -> Result<(), String> {
         return Ok(());
     }
     let outcome = asked(state, instance).await;
-    *state.front.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    state.front.send_replace(None);
     state.mode.send_if_modified(|mode| {
         let delivering = *mode == Mode::Deliver;
         if delivering {
@@ -454,7 +455,7 @@ mod tests {
             let before = since(instance).await.expect("read").expect("a timer");
             state.mode.send_replace(Mode::Account);
             until(|| asks.withdrawn(0), "the request is withdrawn").await;
-            until(|| state.front.lock().expect("the front").is_none(), "the delivery has ended").await;
+            until(|| state.front.borrow().is_none(), "the delivery has ended").await;
             let mut again = before;
             for _ in 0..600 {
                 again = since(instance).await.expect("read").expect("a timer");

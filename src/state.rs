@@ -1,15 +1,14 @@
 //! What every door of the program shares.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Arc;
 
-use tokio::sync::{Notify, watch};
+use tokio::sync::{Notify, OnceCell, watch};
 
 use diverge_sdk::container_proxy::inside::Client;
 use diverge_sdk::civilization::key;
-use diverge_sdk::shared::permission::{Reach, agents, civilizations};
 
-use crate::arguments::Mills;
+use crate::arguments::{Agents, Civilizations, Mills, Requests};
 use crate::asks::Asks;
 use crate::decisions::Decisions;
 use crate::desktop::Desktop;
@@ -27,23 +26,17 @@ pub struct Own {
     /// names it by.
     pub template: String,
     /// The agents a psyop's stage may name.
-    pub structured_decision_agents: agents::Within,
+    pub structured_decision_agents: Agents,
     /// The other civilizations whose agents it may ask as well.
-    pub structured_decision_civilizations: Reach<civilizations::Listed>,
+    pub structured_decision_civilizations: Civilizations,
+    /// Whom it may ask for what only a person can do.
+    pub requests: Requests,
     /// The most the agent may spend at X in any 24 hours.
     pub quota: Mills,
     /// Whether the agent has the tools that use X's API itself.
     pub x_api: bool,
     /// Whether the agent has the psyops' tools.
     pub psyops: bool,
-}
-
-impl Own {
-    /// Whether its template reaches any other civilization: a list of none
-    /// reaches none, and no civilization is then asked for its agents.
-    pub fn others(&self) -> bool {
-        !matches!(&self.structured_decision_civilizations, Reach::Listed(listed) if listed.ids.is_empty())
-    }
 }
 
 /// The container's own: its client of the proxy beside it, its two
@@ -60,7 +53,7 @@ pub struct State {
     pub decisions: Decisions,
     /// The psyops a step of which runs now, by name, each with what
     /// stops it.
-    pub running: Mutex<HashMap<String, Arc<crate::run::Stop>>>,
+    pub running: watch::Sender<HashMap<String, Arc<crate::run::Stop>>>,
     /// The civilization: requests made of people.
     pub asks: Asks,
     /// What the tool is doing about what it lacks: see the
@@ -78,12 +71,12 @@ pub struct State {
     pub queued: Notify,
     /// The post whose page the browser is at while a person delivers
     /// the write queue: the front one's.
-    pub front: Mutex<Option<String>>,
+    pub front: watch::Sender<Option<String>>,
     /// What the calls that run now hold of the quota.
     pub holds: std::sync::Arc<crate::money::Holds>,
     /// What a person is scrolling X's For You feed for, where a
     /// psyop's gather waits for them: see [`scroll`](crate::scroll).
-    pub scroll: Mutex<Option<crate::scroll::Scroll>>,
+    pub scroll: watch::Sender<Option<crate::scroll::Scroll>>,
     /// Held by the gather that is scrolled for, so that one is at a
     /// time.
     pub scrolling: tokio::sync::Mutex<()>,
@@ -96,10 +89,10 @@ pub struct State {
     /// found not to be kept.
     pub profiled: tokio::sync::OnceCell<()>,
     /// The sum of the agent's browser profile last kept or put back.
-    pub profile: Mutex<Option<String>>,
+    pub profile: watch::Sender<Option<String>>,
     /// The sum of the console's browser profile last kept or put back,
     /// while it is in the container.
-    pub console: Mutex<Option<String>>,
+    pub console: watch::Sender<Option<String>>,
     /// The civilization's part in a test's requests, where a test plays it.
     #[cfg(test)]
     pub asking: Option<Arc<crate::asks::fake::Fake>>,
@@ -107,7 +100,7 @@ pub struct State {
     #[cfg(test)]
     pub ranking: Option<Arc<crate::decisions::fake::Fake>>,
     /// What this tool is, once it is registered.
-    pub own: OnceLock<Own>,
+    pub own: OnceCell<Own>,
     /// Held by whoever renews the account's token, so that one does at
     /// a time.
     pub renewing: tokio::sync::Mutex<()>,
@@ -119,7 +112,7 @@ pub struct State {
     pub crediting: tokio::sync::Mutex<()>,
     /// What people are asked to bring the App's balance to, while this
     /// tool asks them.
-    pub credits: Mutex<Option<crate::credits::Wanted>>,
+    pub credits: watch::Sender<Option<crate::credits::Wanted>>,
     /// Told when a person says credits were added, so that the call
     /// that waits looks at once.
     pub credited: Notify,
@@ -165,7 +158,7 @@ pub fn block_on(test: impl Future<Output = ()>) {
 /// quota of one dollar.
 #[cfg(test)]
 pub fn own() -> Own {
-    Own { agent: serde_json::from_value(serde_json::json!({ "template": "9f2c", "index": 0, "name": "alice" })).expect("an agent"), template: "77aa".to_string(), structured_decision_agents: serde_json::from_value(serde_json::json!({ "any_tags": ["structured-decisions"] })).expect("a reach"), structured_decision_civilizations: serde_json::from_value(serde_json::json!({ "ids": [] })).expect("a reach"), quota: 1000, x_api: true, psyops: true }
+    Own { agent: serde_json::from_value(serde_json::json!({ "template": "9f2c", "index": 0, "name": "alice" })).expect("an agent"), template: "77aa".to_string(), structured_decision_agents: Agents { tags: vec!["structured-decisions".to_string()], ..Agents::default() }, structured_decision_civilizations: Civilizations::default(), requests: Requests { accounts: crate::arguments::Accounts { tags: vec!["people".to_string()], ..Default::default() }, ..Requests::default() }, quota: 1000, x_api: true, psyops: true }
 }
 
 /// A test's pace: what takes seconds takes hundredths of one.

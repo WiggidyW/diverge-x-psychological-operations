@@ -213,12 +213,13 @@ impl X {
 #[cfg(test)]
 pub mod fake {
     use std::collections::VecDeque;
-    use std::sync::{Arc, Mutex, PoisonError};
+    use std::sync::Arc;
 
     use axum::body::Bytes;
     use axum::extract::State;
     use axum::http::{HeaderMap, HeaderValue, Method, Uri};
     use axum::response::IntoResponse;
+    use tokio::sync::watch;
 
     use super::*;
 
@@ -247,44 +248,45 @@ pub mod fake {
     #[derive(Default)]
     pub struct Fake {
         /// Every call asked, in order.
-        pub asked: Mutex<Vec<Asked>>,
+        pub asked: watch::Sender<Vec<Asked>>,
         /// What the next calls are answered, in order. A call with
         /// nothing left to answer it is answered `500`.
-        pub answers: Mutex<VecDeque<Answer>>,
+        pub answers: watch::Sender<VecDeque<Answer>>,
     }
 
     impl Fake {
         /// Answer the next call `status`, with `body`.
         pub fn answer(&self, status: u16, body: Value) {
-            self.answers.lock().unwrap_or_else(PoisonError::into_inner).push_back(Answer { status, reset: None, body: body.to_string().into_bytes(), kind: "application/json" });
+            self.answers.send_modify(|answers| answers.push_back(Answer { status, reset: None, body: body.to_string().into_bytes(), kind: "application/json" }));
         }
 
         /// Answer the next call that X says to wait, until `reset`.
         pub fn wait(&self, reset: i64) {
-            self.answers.lock().unwrap_or_else(PoisonError::into_inner).push_back(Answer { status: 429, reset: Some(reset), body: Vec::new(), kind: "application/json" });
+            self.answers.send_modify(|answers| answers.push_back(Answer { status: 429, reset: Some(reset), body: Vec::new(), kind: "application/json" }));
         }
 
         /// Answer the next call `bytes`, said to be `kind`.
         pub fn bytes(&self, bytes: &[u8], kind: &'static str) {
-            self.answers.lock().unwrap_or_else(PoisonError::into_inner).push_back(Answer { status: 200, reset: None, body: bytes.to_vec(), kind });
+            self.answers.send_modify(|answers| answers.push_back(Answer { status: 200, reset: None, body: bytes.to_vec(), kind }));
         }
 
         /// Every call asked so far, as `METHOD path`.
         pub fn calls(&self) -> Vec<String> {
-            self.asked.lock().unwrap_or_else(PoisonError::into_inner).iter().map(|asked| format!("{} {}", asked.method, asked.path)).collect()
+            self.asked.borrow().iter().map(|asked| format!("{} {}", asked.method, asked.path)).collect()
         }
 
         /// How many calls were asked so far.
         pub fn count(&self) -> usize {
-            self.asked.lock().unwrap_or_else(PoisonError::into_inner).len()
+            self.asked.borrow().len()
         }
     }
 
     async fn serve(State(fake): State<Arc<Fake>>, method: Method, uri: Uri, headers: HeaderMap, body: Bytes) -> impl IntoResponse {
         let authorization = headers.get("authorization").and_then(|value| value.to_str().ok()).unwrap_or_default().to_string();
         let path = uri.path_and_query().map_or_else(|| uri.path().to_string(), |path| path.as_str().to_string());
-        fake.asked.lock().unwrap_or_else(PoisonError::into_inner).push(Asked { method: method.to_string(), path, authorization, body: String::from_utf8_lossy(&body).into_owned() });
-        let answer = fake.answers.lock().unwrap_or_else(PoisonError::into_inner).pop_front();
+        fake.asked.send_modify(|asked| asked.push(Asked { method: method.to_string(), path, authorization, body: String::from_utf8_lossy(&body).into_owned() }));
+        let mut answer = None;
+        fake.answers.send_modify(|answers| answer = answers.pop_front());
         let Some(answer) = answer else {
             return (axum::http::StatusCode::INTERNAL_SERVER_ERROR, HeaderMap::new(), b"the test gave no answer for this call".to_vec());
         };
@@ -347,7 +349,7 @@ mod tests {
             // Rule 5.
             fake.bytes(&[0xff, 0xd8, 0xff], "image/jpeg");
             assert_eq!(x.fetch(&format!("{base}/media/a.jpg")).await, Ok((vec![0xff, 0xd8, 0xff], Some("image/jpeg".to_string()))));
-            let asked = fake.asked.lock().expect("the fake").clone();
+            let asked = fake.asked.borrow().clone();
             assert_eq!(fake.calls(), ["GET /tweets/1?x=y", "DELETE /users/1/following/2", "POST /tweets", "GET /tweets/1", "POST /tweets", "POST /oauth2/token", "POST /oauth2/token", "GET /media/a.jpg"]);
             assert_eq!((asked[0].authorization.as_str(), asked[2].body.as_str()), ("Bearer token-a", r#"{"text":"hi"}"#));
             // `app id:app secret`, in base 64.

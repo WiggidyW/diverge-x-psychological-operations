@@ -367,6 +367,10 @@ pub async fn get_status(state: &State, now: DateTime<Utc>) -> Result<Value, Fail
     of.insert("queued".to_string(), json!(crate::queue::count(instance).await?));
     of.insert("write_queue".to_string(), json!(crate::deliver::count(instance).await?));
     of.insert("for_you".to_string(), json!(crate::gather::scrolled(instance).await?));
+    // Nobody is asked for what only a person can do, any more.
+    if let Some(why) = state.asks.refused() {
+        of.insert("nobody_asked".to_string(), json!(why));
+    }
     Ok(Value::Object(of))
 }
 
@@ -434,7 +438,7 @@ mod tests {
             let fresh = get_post(&state, "1", false, 0, at(901)).await.expect("a post");
             assert_eq!((fresh["text"].clone(), fresh["cost"].clone(), fresh["cached"].clone()), (json!("hello, edited"), json!(0.005), json!(false)));
             assert_eq!(fake.calls()[0], format!("GET {}", calls::post("1", false)));
-            assert_eq!(fake.asked.lock().expect("the fake")[0].authorization, "Bearer access-1");
+            assert_eq!(fake.asked.borrow()[0].authorization, "Bearer access-1");
             // A post X does not have costs nothing.
             fake.answer(200, json!({ "errors": [{ "title": "Not Found Error", "detail": "Could not find tweet with id: [2]." }] }));
             assert!(get_post(&state, "2", false, 900, at(902)).await.expect_err("no post").to_string().contains("X has no post 2"));

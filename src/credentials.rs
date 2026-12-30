@@ -203,7 +203,7 @@ mod tests {
             fake.answer(200, json!({ "access_token": "access-2", "refresh_token": "refresh-2", "expires_in": 7200 }));
             let renewed = ready(&state, at(70)).await.expect("renewed").account;
             assert_eq!((renewed.access_token.as_str(), renewed.refresh_token.as_deref(), renewed.expires_at), ("access-2", Some("refresh-2"), at(70 + 7200)));
-            let asked = fake.asked.lock().expect("the fake")[0].clone();
+            let asked = fake.asked.borrow()[0].clone();
             assert_eq!((asked.path.as_str(), asked.body.as_str()), ("/oauth2/token", "grant_type=refresh_token&refresh_token=refresh-1&client_id=app-1"));
             // Kept: the next call renews nothing.
             assert_eq!(ready(&state, at(71)).await.expect("ready").account.access_token, "access-2");

@@ -35,7 +35,6 @@
 //!    keep it at once: see [`gate`](crate::gate).
 
 use std::io::Write as _;
-use std::sync::PoisonError;
 
 use sha2::{Digest as _, Sha256};
 use sqlx::{AssertSqlSafe, PgPool, Row as _};
@@ -117,7 +116,7 @@ impl Which {
     }
 
     /// The sum of the archive last kept or put back.
-    fn last(self, state: &State) -> &std::sync::Mutex<Option<String>> {
+    fn last(self, state: &State) -> &tokio::sync::watch::Sender<Option<String>> {
         match self {
             Which::Account => &state.profile,
             Which::Console => &state.console,
@@ -199,7 +198,7 @@ async fn put_back(state: &State, which: Which) -> Result<(), String> {
     if !unpacked.success() {
         return Err(format!("{} kept could not be unpacked: {unpacked}", which.name()));
     }
-    *which.last(state).lock().unwrap_or_else(PoisonError::into_inner) = Some(sum(&archive));
+    which.last(state).send_replace(Some(sum(&archive)));
     Ok(())
 }
 
@@ -243,11 +242,11 @@ pub async fn kept(state: &State, which: Which) {
             return Err(format!("{} is {} bytes packed, over the {MOST} that are kept: it is not kept, and whoever it is of will have to sign in again", which.name(), archive.len()));
         }
         let sha256 = sum(&archive);
-        if which.last(state).lock().unwrap_or_else(PoisonError::into_inner).as_deref() == Some(sha256.as_str()) {
+        if which.last(state).borrow().as_deref() == Some(sha256.as_str()) {
             return Ok(());
         }
         put(which.database(state).await?, which, &archive).await?;
-        *which.last(state).lock().unwrap_or_else(PoisonError::into_inner) = Some(sha256);
+        which.last(state).send_replace(Some(sha256));
         Ok(())
     };
     if let Err::<(), String>(why) = keep.await {
@@ -270,7 +269,7 @@ pub async fn console_ended(state: &State, registering: bool) {
     if saved || !registering {
         let _ = tokio::fs::remove_dir_all(CONSOLE_PROFILE).await;
         // What is put back next is read anew.
-        *state.console.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        state.console.send_replace(None);
     }
 }
 

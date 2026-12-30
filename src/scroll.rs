@@ -38,8 +38,10 @@
 //!    until the gather before it has ended. A gather's time runs from
 //!    its call, so one still in line when its time runs out is an
 //!    error, and nobody was asked for it.
+//! 10. **Where the authorizer refuses the request, the wait ends at
+//!     once**, with what it said: nobody is asked again until the tool
+//!     next starts.
 
-use std::sync::PoisonError;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -54,6 +56,9 @@ use crate::gather::{foreseen, scrolled};
 use crate::psyops::{Filter, Kept, POSTS, SourceType};
 use crate::state::State;
 use crate::store::failed;
+
+/// Why people are asked, for whoever authorizes it.
+const WHY: &str = "To ask people to save posts from X's For You feed for a psyop.";
 
 /// What a person is scrolling for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,7 +76,7 @@ struct Leaving<'a>(&'a State);
 
 impl Drop for Leaving<'_> {
     fn drop(&mut self) {
-        *self.0.scroll.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        self.0.scroll.send_replace(None);
         self.0.mode.send_if_modified(|mode| {
             let scrolling = *mode == Mode::Scroll;
             if scrolling {
@@ -131,12 +136,17 @@ pub async fn waited<'a>(state: &'a State, kept: &Kept, timeout: Duration) -> Res
     let Ok(one) = tokio::time::timeout_at(until, state.scrolling.lock()).await else {
         return Err(format!("the psyop was still in line after {} seconds, behind another of this agent's that is scrolled for: the tool has one browser, and nobody was asked for this one. `run_psyop_gather` joins the line again", timeout.as_secs()));
     };
+    // Rule 10, for a request refused before.
+    let refused = |why: &str| format!("nobody is asked to save posts from the For You feed: {why}");
+    if let Some(why) = state.asks.refused() {
+        return Err(refused(why));
+    }
     // Rule 2.
     if !matches!(*state.mode.borrow(), Mode::Idle | Mode::Deliver) {
         return Err("the tool is not idle, so nobody can be asked to scroll: `get_status` says what it waits for".to_string());
     }
     forgotten(instance).await?;
-    *state.scroll.lock().unwrap_or_else(PoisonError::into_inner) = Some(Scroll { psyop: kept.name.clone(), wanted, filter: source.filter.clone() });
+    state.scroll.send_replace(Some(Scroll { psyop: kept.name.clone(), wanted, filter: source.filter.clone() }));
     // Taken from the delivery of the write queue, where that was on:
     // it is told, and withdraws what it asks.
     state.mode.send_replace(Mode::Scroll);
@@ -145,7 +155,7 @@ pub async fn waited<'a>(state: &'a State, kept: &Kept, timeout: Duration) -> Res
     let own = state.own()?;
     let text = text(own.agent.name.as_deref(), &kept.name, wanted, asks::frontend(own).as_deref());
     // Rule 3.
-    let mut asking = Asking::begun(true);
+    let mut asking = Asking::begun(true, WHY);
     let outcome = loop {
         // Rule 7.
         if *state.mode.borrow() != Mode::Scroll {
@@ -158,6 +168,10 @@ pub async fn waited<'a>(state: &'a State, kept: &Kept, timeout: Duration) -> Res
         // Rule 6.
         if saved >= wanted {
             break Ok((began.elapsed(), None));
+        }
+        // Rule 10.
+        if let Some(why) = state.asks.refused() {
+            break Err(refused(why));
         }
         if Instant::now() >= until {
             break Err(format!("nobody saved enough posts from the For You feed in {} seconds: {saved} of {wanted} were saved, and nothing is kept of them. A person was asked; `run_psyop_gather` asks again", timeout.as_secs()));
@@ -182,7 +196,7 @@ pub async fn waited<'a>(state: &'a State, kept: &Kept, timeout: Duration) -> Res
 /// on the page, how many of them were new and kept, and how many are
 /// saved of how many wanted.
 pub async fn saved(state: &State, now: DateTime<Utc>) -> Result<Value, String> {
-    let scroll = state.scroll.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    let scroll = state.scroll.borrow().clone();
     let Some(scroll) = scroll else { return Err("no psyop is waiting for posts to be saved now".to_string()) };
     // Rule 4.
     let seen = feed::read(&state.desktop.page().await?);
@@ -223,7 +237,7 @@ pub async fn saved(state: &State, now: DateTime<Utc>) -> Result<Value, String> {
 
 /// What the frontend's panel shows of the wait, where there is one.
 pub async fn shown(state: &State) -> Option<Value> {
-    let scroll = state.scroll.lock().unwrap_or_else(PoisonError::into_inner).clone()?;
+    let scroll = state.scroll.borrow().clone()?;
     let instance = state.store.instance(&state.client).await.ok()?;
     let saved = scrolled(instance).await.ok()?.min(scroll.wanted);
     Some(json!({ "psyop": scroll.psyop, "saved": saved, "wanted": scroll.wanted }))
@@ -270,7 +284,7 @@ mod tests {
 
     /// The page the browser is at, for a test.
     fn at_page(state: &Shared, posts: &[(&str, &str, Option<&str>)]) {
-        *state.desktop.shows.lock().expect("the page") = Some(feed::page(posts));
+        state.desktop.shows.send_replace(Some(feed::page(posts)));
     }
 
     #[test]
@@ -297,8 +311,8 @@ mod tests {
             assert_eq!(saved(&state, at(1)).await, Ok(json!({ "on_page": 2, "new": 1, "saved": 1, "wanted": 2 })));
             // Saved again, nothing is new.
             assert_eq!(saved(&state, at(2)).await.expect("saved")["new"], json!(0));
-            // Rule 3: answered while posts are wanted, the request is made again.
-            asks.end(0, Ended::Answered(Vec::new()));
+            // Rule 3: let go by the civilization while posts are wanted, the request is made again.
+            asks.end(0, Ended::Over);
             until(|| asks.texts().len() == 2, "the request is made again").await;
             assert_eq!(mode(&state), Mode::Scroll);
             // One this psyop delivered before is not kept either.
@@ -390,7 +404,7 @@ mod tests {
                 tokio::spawn(async move { run::gather(&state, name, Duration::from_secs(3600), at(0)).await })
             };
             let scrolled_for = |name: &str| {
-                let scroll = state.scroll.lock().expect("the wait").clone();
+                let scroll = state.scroll.borrow().clone();
                 mode(&state) == Mode::Scroll && scroll.is_some_and(|scroll| scroll.psyop == name)
             };
             // Rules 8 and 9: the first is scrolled for, and the second is asked for nothing yet.
@@ -421,6 +435,36 @@ mod tests {
             saved(&state, at(3)).await.expect("saved");
             assert_eq!(second.await.expect("the gather").expect("gathered")["queued"], json!(1));
             assert_eq!((mode(&state), asks.withdrawn(1), state.holds.held()), (Mode::Idle, true, 0));
+        });
+    }
+
+    #[test]
+    fn a_reply_or_a_refusal_ends_the_wait_and_a_refused_tool_asks_nobody_again() {
+        block_on(async {
+            let Some((state, x)) = idle("scroll_refused").await else { return };
+            let asks = state.asks_fake();
+            let gathering = || {
+                let state = Arc::clone(&state);
+                tokio::spawn(async move { run::gather(&state, "fy", Duration::from_secs(3600), at(0)).await })
+            };
+            // Rule 3: a reply, and too few are saved.
+            let answered = gathering();
+            until(|| asks.texts().len() == 1, "a person is asked").await;
+            asks.end(0, Ended::Answered(vec![rmcp::model::ContentBlock::text("Not now.")]));
+            let why = answered.await.expect("the gather").expect_err("too few");
+            assert!(why.contains("0 of 2 were saved") && why.ends_with("Their reply: Not now."), "{why}");
+            // Rule 10: refused, it ends at once, and gives back all it held.
+            let refused = gathering();
+            until(|| asks.texts().len() == 2, "a person is asked").await;
+            assert!(state.holds.held() > 0);
+            asks.end(1, Ended::Refused(Some("ask Dana first".to_string())));
+            let why = refused.await.expect("the gather").expect_err("refused");
+            assert!(why.contains("nobody is asked to save posts from the For You feed: this tool is not authorized to ask people for anything: ask Dana first"), "{why}");
+            assert_eq!((mode(&state), shown(&state).await, state.holds.held(), state.running.borrow().len()), (Mode::Idle, None, 0, 0));
+            // And the next one is told so without anyone being asked.
+            let why = gathering().await.expect("the gather").expect_err("refused before");
+            assert!(why.contains("ask Dana first"), "{why}");
+            assert_eq!((asks.texts().len(), mode(&state), state.holds.held(), x.count()), (2, Mode::Idle, 0, 0));
         });
     }
 }

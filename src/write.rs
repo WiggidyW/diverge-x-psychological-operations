@@ -335,7 +335,7 @@ mod tests {
                 fake.answer(200, json!({ "data": { "bookmarked": true } }));
                 assert_eq!(act(&state, Act::Bookmark, "10", at(9)).await.expect("bookmarked")["cost"], json!(0.005));
             }
-            let asked = fake.asked.lock().expect("the fake").clone();
+            let asked = fake.asked.borrow().clone();
             assert_eq!(fake.calls(), ["POST /tweets", "POST /tweets", "POST /tweets", "POST /users/100/retweets", "POST /users/100/likes", "POST /users/100/bookmarks", "POST /users/100/bookmarks"]);
             assert_eq!(asked.iter().take(4).map(|asked| asked.body.as_str()).collect::<Vec<_>>(), [r#"{"text":"hello"}"#, r#"{"text":"see example.com","reply":{"in_reply_to_tweet_id":"10"}}"#, r#"{"text":"well said","quote_tweet_id":"10"}"#, r#"{"tweet_id":"11"}"#]);
         });
@@ -386,7 +386,7 @@ mod tests {
             fake.answer(200, json!({ "data": { "following": true } }));
             assert_eq!(follow(&state, "BOB", false, at(3)).await.expect("followed")["cost"], json!(0.015));
             assert_eq!(fake.calls()[1..], ["POST /users/100/following", "DELETE /users/100/following/7", "POST /users/100/following"]);
-            assert_eq!(fake.asked.lock().expect("the fake")[1].body, r#"{"target_user_id":"7"}"#);
+            assert_eq!(fake.asked.borrow()[1].body, r#"{"target_user_id":"7"}"#);
         });
     }
 }

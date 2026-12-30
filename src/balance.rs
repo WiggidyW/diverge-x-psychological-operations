@@ -323,7 +323,7 @@ pub mod tests {
             fake.answer(200, credits(1.0, 0.5));
             let all = futures_util::future::join_all((0..12).map(|turn| if turn % 2 == 0 { take(&alice, &hers, 100, "get_post", at(0)) } else { take(&bob, &his, 100, "get_post", at(0)) })).await;
             assert_eq!((all.iter().filter(|taken| taken.is_ok()).count(), has(&alice).await, fake.calls()), (12, Balance { mills: 300, fetched: at(0) }, vec![format!("GET {CREDITS}")]));
-            assert_eq!(fake.asked.lock().expect("the fake")[0].authorization, "Bearer access-1");
+            assert_eq!(fake.asked.borrow()[0].authorization, "Bearer access-1");
             // At 60 seconds it is old. What X states then does not cover the call: it is kept as stated, and the call refused.
             fake.answer(200, credits(-0.05, 0.25));
             let refused = take(&bob, &his, 201, "search_posts", at(60)).await.err().expect("short").to_string();

@@ -18,12 +18,12 @@
         "type": "boolean"
       },
       "structured_decision_agents": {
-        "description": "The agents of this civilization a psyop's stage may ask to rank its\nposts. One of: the word `\"any\"`, every agent; a list,\n`{\"agents\": [{\"template\": \"…\", \"index\": 0}]}`, exactly those;\nor tags, `{\"any_tags\": [\"structured-decisions\"]}`, those that\ncarry them. A list of none, `{\"agents\": []}`, is no agent. The\ntool may list those agents and send them a structured decision,\nand no others of this civilization. The agent the tool is of is never\nasked, whatever this reaches: it is the one waiting.",
-        "$ref": "#/$defs/Reach_AgentsListed"
+        "description": "The agents of this civilization a psyop's stage may ask to rank its\nposts. With both lists empty, none. The agent the tool is of is\nnever asked: it is the one waiting.",
+        "$ref": "#/$defs/Agents"
       },
       "structured_decision_civilizations": {
-        "description": "The other civilizations whose agents a psyop's stage may ask as well,\nby this civilization's records of them. One of: the word `\"any\"`,\nevery record; a list, `{\"ids\": [\"3xK9qT0aB2c\"]}`, exactly\nthose; or tags of the records, `{\"any_tags\": [\"judges\"]}`. A\nlist of none, `{\"ids\": []}`, is no civilization: a stage then asks\nagents of this civilization alone. The tool may relay to those\ncivilizations and list its records of them. Whichever agents one of\nthem lists to the account its record names may be asked.",
-        "$ref": "#/$defs/Reach_CivilizationsListed"
+        "description": "The other civilizations whose agents a psyop's stage may ask as well.\nWith both lists empty, none. Any agent one of them shows to the\naccount its record names may be asked.",
+        "$ref": "#/$defs/Civilizations"
       },
       "quota_usd": {
         "description": "The most the agent may spend at X in any 24 hours, in US\ndollars: 0.001 at least. What a call costs is counted by X's\nprice list, and a call the rest of this would not cover is\nrefused.",
@@ -33,11 +33,8 @@
         "maximum": 1000000000.0
       },
       "requests": {
-        "description": "Whom the tool may ask, with a request that links to its\nfrontend, for what only a person can do: register the X App,\nsign the agent's X account in, scroll X's For You feed for a\npsyop, and post what X would not take from a program. A list of\nnone asks nobody, and a person has to know to open the\nfrontend.",
-        "type": "array",
-        "items": {
-          "$ref": "#/$defs/Request"
-        }
+        "description": "Whom the tool may ask, with a request that links to its\nfrontend, for what only a person can do: register the X App,\nsign the agent's X account in, scroll X's For You feed for a\npsyop, post what X would not take from a program, and add\ncredits. With every list empty, nobody is asked, and a person\nhas to know to open the frontend.",
+        "$ref": "#/$defs/Requests"
       }
     },
     "additionalProperties": false,
@@ -54,55 +51,65 @@
         "x_api": true,
         "psyops": true,
         "structured_decision_agents": {
-          "any_tags": [
+          "instances": [],
+          "tags": [
             "structured-decisions"
           ]
         },
         "structured_decision_civilizations": {
-          "ids": []
+          "ids": [],
+          "tags": []
         },
         "quota_usd": 2.5,
-        "requests": [
-          {
-            "accounts": "any"
+        "requests": {
+          "accounts": {
+            "identities": [
+              {
+                "issuer": "https://identity.diverge.network",
+                "subject": "ronald.admin"
+              }
+            ],
+            "tags": []
+          },
+          "agents": {
+            "instances": [],
+            "tags": []
+          },
+          "tools": {
+            "instances": [],
+            "tags": []
           }
-        ]
+        }
       }
     ],
     "$defs": {
-      "Reach_AgentsListed": {
-        "anyOf": [
-          {
-            "type": "string",
-            "const": "any"
-          },
-          {
-            "$ref": "#/$defs/AgentsListed"
-          },
-          {
-            "$ref": "#/$defs/Tags"
-          }
-        ]
-      },
-      "AgentsListed": {
-        "description": "Exactly the agents listed, as a grant's `within` names them: the\nobject `{\"agents\":[…]}`, one member and no other, so that it\ndecodes as neither the word `\"any\"` nor a tags test. Each is a [`Key`]: the template and index that are one agent's on the civilization holding it.\nIt reaches those and no other, whatever their tags, judged at every\nrequest; one that does not exist, or no longer does, is reached by\nnothing. An empty list reaches nothing. See\n[`Reach`](crate::shared::permission::Reach).",
+      "Agents": {
+        "description": "Some agents. Both lists are required, and may be empty.",
         "type": "object",
         "properties": {
-          "agents": {
-            "description": "The agents reached.",
+          "instances": {
+            "description": "These agents.",
             "type": "array",
             "items": {
-              "$ref": "#/$defs/Key"
+              "$ref": "#/$defs/ExactAgent"
+            }
+          },
+          "tags": {
+            "description": "The agents that carry any one of these tags.",
+            "type": "array",
+            "items": {
+              "type": "string"
             }
           }
         },
         "additionalProperties": false,
         "required": [
-          "agents"
+          "instances",
+          "tags"
         ]
       },
-      "Key": {
-        "description": "One agent a grant reaches, by what names it once and for all on the\ncivilization that holds it: the template it was made from and its number\namong every agent that civilization ever made from that template. The\npair is given to nothing else ever, so a listed agent that is\ndeleted is reached by nothing after. No name is carried: a name is\noptional and may be given again, and a grant must not come to reach\nanother agent by one being renamed. No other member decodes.",
+      "ExactAgent": {
+        "description": "One agent, by the template it was made from and its number among\nevery agent the civilization ever made from that template. The pair is\ngiven to nothing else ever, so one that is deleted is named by\nnothing after. No other member decodes.",
         "type": "object",
         "properties": {
           "template": {
@@ -110,7 +117,7 @@
             "type": "string"
           },
           "index": {
-            "description": "The agent's number among all agents the civilization ever made from\nthat template.",
+            "description": "The agent's number among all agents the civilization ever made\nfrom that template.",
             "type": "integer",
             "format": "uint64",
             "minimum": 0
@@ -122,56 +129,29 @@
           "index"
         ]
       },
-      "Tags": {
-        "description": "Which of a kind a grant reaches, by their tags: those carrying\nevery one of `all_tags` and any one of `any_tags`. A member that\nis empty is absent, and passes everything; both empty is every one\nof the kind, which `\"any\"` says more plainly. Read as a TEST, as\nthe civilization reads a `within`: a thing passes when it passes every\nmember given. The two words are the ones every list filter of the\ncivilization's already has, so a grant here and a grant of the civilization's\nread tags the same way. No other member decodes: a `within` that\nnamed something beside its tags would otherwise read as no tags at\nall, which is everything, and a grant must never widen by being\nmisread. Naming records is the other form of a\n[`Reach`](super::Reach), and is never written with this one.",
-        "type": "object",
-        "properties": {
-          "all_tags": {
-            "description": "Every one of these among the thing's tags. Absent when empty,\nand then any tags.",
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "any_tags": {
-            "description": "Any one of these among the thing's tags; with `all_tags`, both\nhold. Absent when empty, and then any tags.",
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          }
-        },
-        "additionalProperties": false
-      },
-      "Reach_CivilizationsListed": {
-        "anyOf": [
-          {
-            "type": "string",
-            "const": "any"
-          },
-          {
-            "$ref": "#/$defs/CivilizationsListed"
-          },
-          {
-            "$ref": "#/$defs/Tags"
-          }
-        ]
-      },
-      "CivilizationsListed": {
-        "description": "Exactly the remote civilizations listed, as a grant's `within` names them: the\nobject `{\"ids\":[…]}`, one member and no other, so that it\ndecodes as neither the word `\"any\"` nor a tags test. Each is a remote civilization by the ID of the civilization's record of it.\nIt reaches those and no other, whatever their tags, judged at every\nrequest; one that does not exist, or no longer does, is reached by\nnothing. An empty list reaches nothing. See\n[`Reach`](crate::shared::permission::Reach).",
+      "Civilizations": {
+        "description": "Some other civilizations. Both lists are required, and may be empty.",
         "type": "object",
         "properties": {
           "ids": {
-            "description": "The remote civilizations reached.",
+            "description": "These, by the ids of this civilization's records of them.",
             "type": "array",
             "items": {
               "$ref": "#/$defs/CivilizationId"
+            }
+          },
+          "tags": {
+            "description": "Those whose records carry any one of these tags.",
+            "type": "array",
+            "items": {
+              "type": "string"
             }
           }
         },
         "additionalProperties": false,
         "required": [
-          "ids"
+          "ids",
+          "tags"
         ]
       },
       "CivilizationId": {
@@ -179,79 +159,53 @@
         "type": "string",
         "pattern": "^[0-9A-Za-z]{1,11}$"
       },
-      "Request": {
-        "description": "Some of what a civilization has that the tool may make a request of: an\nobject of one member, named for the kind, whose value is how far\ninto the kind the tool reaches, as `{\"accounts\": \"any\"}` or\n`{\"agents\": {\"any_tags\": [\"oncall\"]}}`.",
-        "oneOf": [
-          {
-            "description": "Accounts, which are people at their viewers: `\"any\"`, a list as\n`{\"identities\": [{\"issuer\": \"…\", \"subject\": \"…\"}]}`, or tags.",
-            "type": "object",
-            "properties": {
-              "accounts": {
-                "$ref": "#/$defs/Reach_AccountsListed"
-              }
-            },
-            "required": [
-              "accounts"
-            ],
-            "additionalProperties": false
+      "Requests": {
+        "description": "Some accounts, agents and tools. Every member is required.",
+        "type": "object",
+        "properties": {
+          "accounts": {
+            "description": "The accounts: people, and programs that act as one.",
+            "$ref": "#/$defs/Accounts"
           },
-          {
-            "description": "Agents: `\"any\"`, `\"attached\"`, which is the agent the tool is\nof, a list as `{\"agents\": [{\"template\": \"…\", \"index\": 0}]}`, or\ntags.",
-            "type": "object",
-            "properties": {
-              "agents": {
-                "$ref": "#/$defs/AgentsWithin"
-              }
-            },
-            "required": [
-              "agents"
-            ],
-            "additionalProperties": false
+          "agents": {
+            "description": "The agents.",
+            "$ref": "#/$defs/Agents"
           },
-          {
-            "description": "Tools: `\"any\"`, a list as `{\"tools\": [{\"template\": \"…\",\n\"owner\": \"template\"}]}`, or tags.",
-            "type": "object",
-            "properties": {
-              "tools": {
-                "$ref": "#/$defs/ToolsWithin"
-              }
-            },
-            "required": [
-              "tools"
-            ],
-            "additionalProperties": false
+          "tools": {
+            "description": "The tools.",
+            "$ref": "#/$defs/Tools"
           }
+        },
+        "additionalProperties": false,
+        "required": [
+          "accounts",
+          "agents",
+          "tools"
         ]
       },
-      "Reach_AccountsListed": {
-        "anyOf": [
-          {
-            "type": "string",
-            "const": "any"
-          },
-          {
-            "$ref": "#/$defs/AccountsListed"
-          },
-          {
-            "$ref": "#/$defs/Tags"
-          }
-        ]
-      },
-      "AccountsListed": {
-        "description": "Exactly the accounts listed, as a grant's `within` names them: the\nobject `{\"identities\":[…]}`, one member and no other, so that it\ndecodes as neither the word `\"any\"` nor a tags test. Each is an account by its identity, the issuer and the subject the civilization admits it by.\nIt reaches those and no other, whatever their tags, judged at every\nrequest; one that does not exist, or no longer does, is reached by\nnothing. An empty list reaches nothing. See\n[`Reach`](crate::shared::permission::Reach).",
+      "Accounts": {
+        "description": "Some accounts. Both lists are required, and may be empty.",
         "type": "object",
         "properties": {
           "identities": {
-            "description": "The accounts reached.",
+            "description": "These accounts.",
             "type": "array",
             "items": {
               "$ref": "#/$defs/Peer"
+            }
+          },
+          "tags": {
+            "description": "The accounts that carry any one of these tags.",
+            "type": "array",
+            "items": {
+              "type": "string"
             }
           }
         },
         "additionalProperties": false,
         "required": [
-          "identities"
+          "identities",
+          "tags"
         ]
       },
       "Peer": {
@@ -272,111 +226,54 @@
           "subject"
         ]
       },
-      "AgentsWithin": {
-        "anyOf": [
-          {
-            "type": "string",
-            "const": "any"
-          },
-          {
-            "type": "string",
-            "const": "attached"
-          },
-          {
-            "type": "string",
-            "const": "self"
-          },
-          {
-            "type": "string",
-            "const": "never_active"
-          },
-          {
-            "$ref": "#/$defs/AgentsListed"
-          },
-          {
-            "$ref": "#/$defs/Tags"
-          }
-        ]
-      },
-      "ToolsWithin": {
-        "anyOf": [
-          {
-            "type": "string",
-            "const": "any"
-          },
-          {
-            "type": "string",
-            "const": "attached"
-          },
-          {
-            "type": "string",
-            "const": "self"
-          },
-          {
-            "$ref": "#/$defs/ToolsListed"
-          },
-          {
-            "$ref": "#/$defs/Tags"
-          }
-        ]
-      },
-      "ToolsListed": {
-        "description": "Exactly the tools listed, as a grant's `within` names them: the\nobject `{\"tools\":[…]}`, one member and no other, so that it\ndecodes as neither the word `\"any\"` nor a tags test. Each is a\n[`Key`]: the tool's template and whose the tool is.\nIt reaches those and no other, whatever their tags, judged at every\nrequest; one that does not exist, or no longer does, is reached by\nnothing. An empty list reaches nothing. See\n[`Reach`](crate::shared::permission::Reach).",
+      "Tools": {
+        "description": "Some tools. Both lists are required, and may be empty.",
         "type": "object",
         "properties": {
-          "tools": {
-            "description": "The tools reached.",
+          "instances": {
+            "description": "These tools.",
             "type": "array",
             "items": {
-              "$ref": "#/$defs/ToolKey"
+              "$ref": "#/$defs/Tool"
+            }
+          },
+          "tags": {
+            "description": "The tools that carry any one of these tags.",
+            "type": "array",
+            "items": {
+              "type": "string"
             }
           }
         },
         "additionalProperties": false,
         "required": [
-          "tools"
+          "instances",
+          "tags"
         ]
       },
-      "ToolKey": {
-        "description": "One tool a grant reaches, by what names it once and for\nall on the civilization that holds it: the tool template it is made\nfrom, and whose it is. One JSON object,\n`{\"template\":…,\"owner\":…}`. No other member decodes.",
+      "Tool": {
+        "description": "One tool.",
         "type": "object",
         "properties": {
           "template": {
-            "description": "The tool template, by id.",
+            "description": "Its tool template, by id.",
             "type": "string"
           },
           "owner": {
-            "description": "Whose the tool is: see [`Owner`].",
-            "$ref": "#/$defs/ToolKeyOwner"
+            "description": "The agent whose own it is. Absent for a shared tool, which is no\none agent's.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ExactAgent"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
         "required": [
-          "template",
-          "owner"
-        ]
-      },
-      "ToolKeyOwner": {
-        "description": "Whose a listed tool is: the one agent it is for, or\nnobody in particular. Externally tagged on the wire, snake case:\n`{\"agent\":{\"template\":…,\"index\":…}}`, or the string `\"template\"`. An\nagent is named by its template and index and never by its name,\nwhich may be given again. A tool another civilization runs has no form\nhere: no list names one.",
-        "oneOf": [
-          {
-            "description": "The one agent, once and for all: a tool's whose\ntemplate's image's `scope` is `instance`.",
-            "type": "object",
-            "properties": {
-              "agent": {
-                "$ref": "#/$defs/Key"
-              }
-            },
-            "required": [
-              "agent"
-            ],
-            "additionalProperties": false
-          },
-          {
-            "description": "Nobody in particular: a tool's whose template's image's\n`scope` is `template`.",
-            "type": "string",
-            "const": "template"
-          }
+          "template"
         ]
       }
     }
@@ -416,8 +313,11 @@ It is not X's, and X does not endorse it.
 
 ### 1. Give the agent the tool
 
-```bash
-diverge run tools templates create '{
+Make a tool template, and attach it to the agent, or list it in the
+`tools` of an agent template:
+
+```json
+{
   "image": {"digest": "sha256:<this image's digest>",
             "references": [{"registry": "registry.diverge.network", "name": "ronald/x-psychological-operations"}]},
   "extra_memory": 0,
@@ -425,14 +325,17 @@ diverge run tools templates create '{
   "arguments": {
     "x_api": true,
     "psyops": true,
-    "structured_decision_agents": {"any_tags": ["structured-decisions"]},
-    "structured_decision_civilizations": {"ids": []},
+    "structured_decision_agents": {"instances": [], "tags": ["structured-decisions"]},
+    "structured_decision_civilizations": {"ids": [], "tags": []},
     "quota_usd": 2.5,
-    "requests": [{"accounts": "any"}]
-  }
-}'
-# {"created":"<tool template id>"}
-diverge run agents edit '{"agent":{"name":"<agent>"},"patch":[{"op":"add","path":"/tools/<tool template id>","value":{}}]}'
+    "requests": {
+      "accounts": {"identities": [{"issuer": "https://identity.diverge.network", "subject": "<you>"}], "tags": []},
+      "agents": {"instances": [], "tags": []},
+      "tools": {"instances": [], "tags": []}
+    }
+  },
+  "authorizer": "admin"
+}
 ```
 
 All six arguments are required.
@@ -441,22 +344,28 @@ All six arguments are required.
 |---|---|
 | `x_api` | `true` gives the agent the 20 tools that read and write on X, and the two of the write queue |
 | `psyops` | `true` gives the agent the 10 tools of psyops |
-| `structured_decision_agents` | which agents of this civilization a psyop may ask to rank: `"any"`, `{"agents": [{"template": "…", "index": 0}]}`, or tags. `{"agents": []}` is none |
-| `structured_decision_civilizations` | which other civilizations' agents a psyop may ask as well, by this civilization's records of them: `"any"`, `{"ids": ["…"]}`, or tags. `{"ids": []}` is none |
+| `structured_decision_agents` | which agents of this civilization a psyop may ask to rank: `instances`, each `{"template": "<agent template id>", "index": 0}`, and `tags` |
+| `structured_decision_civilizations` | which other civilizations' agents a psyop may ask as well: `ids`, of this civilization's records of them, and those records' `tags` |
 | `quota_usd` | the most the agent may spend at X in any 24 hours, in US dollars: 0.001 at least |
-| `requests` | whom the tool may ask for what only a person can do: a list, each `{"accounts": …}`, `{"agents": …}` or `{"tools": …}`, with how far it reaches, as `{"accounts": "any"}`. With `[]` nobody is asked, and a person has to know to open the page |
+| `requests` | whom the tool may ask for what only a person can do: `accounts`, by `identities` and `tags`, and `agents` and `tools`, by `instances` and `tags`. A tool is `{"template": "<tool template id>"}`, with an `owner`, `{"template": "…", "index": 0}`, where it is one agent's own |
 
+- **What is listed, or carries any one of the tags, is included.** Every
+  list is required, and may be empty. With all of an argument's lists
+  empty, it is nobody: no agent ranks, or no person is asked, and one has
+  to know to open the page.
+- **`authorizer`** must allow what the tool needs: see
+  [What it is allowed to do](#what-it-is-allowed-to-do).
 - **Each agent has a tool of its own**, and so its own X account,
   budget, psyops and queue.
 - **With `x_api` and `psyops` both `false`**, the agent has only
   `get_status` and `request_credits`, and the tool is its page: X,
   signed in as the agent's account, for a person.
 - **The agent itself is never asked to rank**, whatever
-  `structured_decision_agents` reaches.
+  `structured_decision_agents` names.
 
 ### 2. Register the X App, once
 
-Until there is an X App, the tool asks whoever `requests` reaches,
+Until there is an X App, the tool asks whom `requests` names,
 with a link to its page. Open it: from the request, or from the
 tool's frontend tab in the Diverge viewer. It shows a browser at X's
 developer console, with a panel of steps.
@@ -563,7 +472,7 @@ the tables above. X states no cost in its answers, so the tool counts.
 ### When the balance runs short
 
 A call the balance does not cover is refused, and tells the agent to
-call `request_credits`. That tool asks whoever `requests` reaches to
+call `request_credits`. That tool asks whom `requests` names to
 add credits, and waits, half an hour unless the agent says otherwise,
 two hours at most.
 
@@ -705,6 +614,11 @@ The agent steps a run through: `run_psyop_gather`, then
 - **A gather is refused unless the quota and the balance both cover
   its `max_cost`**, and it holds that much of each until it ends.
 - **A stage that fails changes nothing.** It is still the next step.
+- **A psyop that names an agent it may no longer ask is refused**, at its
+  gather and at every stage, until the agent sets it again with another,
+  or that one may be asked again. An agent that loses its tag is one.
+  Nothing is spent, and a run that was begun is kept. Setting the psyop
+  again scraps that run.
 - **Cancelling a run gives nothing back** of what gathering cost.
 
 ### What the agent is handed
@@ -719,7 +633,7 @@ with.
 X's API does not give the For You feed, so a person shows it to the
 tool.
 
-1. The gather asks whoever `requests` reaches, and waits: an hour
+1. The gather asks whom `requests` names, and waits: an hour
    unless the agent says otherwise, a day at most.
 2. Open the tool's page. It is X, signed in as the agent, with a
    panel that says how many posts are wanted.
@@ -752,8 +666,7 @@ frontend tab in the Diverge viewer.
 | X's developer console | the agent asked for credits | the balance is enough, you reply, or its time runs out |
 
 - **Whoever may open this page may act as the agent's X account.**
-  That is Diverge's `frontend` grant over this tool. Grant it with
-  care.
+  Who may is for each account's own `authorizer` to say.
 - **Whoever may open it while credits are asked for sees X's console
   signed in**, as the account that pays.
 - **Nothing you do is detected.** The panel lists the steps, and you
@@ -767,14 +680,27 @@ frontend tab in the Diverge viewer.
 
 ## What it is allowed to do
 
-- **Message and list the agents `structured_decision_agents`
-  reaches**, which is how a stage asks one.
-- **Relay to and list the civilizations `structured_decision_civilizations`
-  reaches.** What may be asked on one of those is that civilization's to
-  say.
-- **Ask whoever `requests` reaches**, which is how a person is asked.
+What its template's `authorizer` allows. It makes these requests, and
+gives a justification with each:
 
-With `psyops` `false` it asks for the last alone.
+| request | what for |
+|---|---|
+| `requests/create`, of whom `requests` names | to ask a person to register the X App, sign in, scroll For You, post what waits, or add credits |
+| `agents/list`, of those `structured_decision_agents` names | to find who may rank |
+| `civilizations/list`, of those `structured_decision_civilizations` names | to find the civilizations whose agents may rank |
+| `agents/list`, relayed to each of those | to find their agents. What one shows is that civilization's to say |
+| `agents/message`, of an agent a psyop names, relayed where it is on another civilization | to ask it to rank |
+
+`"admin"` allows them, and everything else on your civilization. To
+allow it only these, name an authorizer tool of yours that does. With
+`"none"` the tool reads and writes on X and nothing more: nobody is
+asked for anything, and no psyop with a ranking agent runs. With
+`psyops` `false` it makes the first request alone.
+
+- **If the authorizer refuses to let it ask people**, it asks nobody
+  again until it next starts. The agent is told, with what the authorizer
+  said, by `get_status`, and by a call that would have waited for a
+  person. You can still open the page yourself.
 
 ## What it keeps
 
@@ -812,7 +738,9 @@ matter:
 | The quota does not cover this | The agent spent its `quota_usd` in the last 24 hours | Wait, as the refusal says until when, or make the template with a larger quota |
 | The X App's credit balance does not cover this | The app is out of credits | The agent calls `request_credits`; add credits when you are asked |
 | A reply answers `queued` | X's API would not take it | Post it by hand when you are asked |
+| The psyop is not run: it names an agent that is not one of the tool's | The agent lost its tag, or was never named by the template | Give it the tag again, or have the agent set the psyop with another |
+| "this tool is not authorized to…" | Its template's `authorizer` does not allow that request | Allow it. For asking people, the tool must then start again |
 | A stage fails | Every agent it asked failed | See why in the answer; an agent that cannot answer structured decisions is the usual cause |
-| No request arrives | `requests` reaches nobody who is listening | Open the tool's frontend tab in the viewer yourself |
+| No request arrives | `requests` names nobody who is listening, or the authorizer refused it: `get_status` says so | Open the tool's frontend tab in the viewer yourself |
 
 Source: [github.com/WiggidyW/diverge-x-psychological-operations](https://github.com/WiggidyW/diverge-x-psychological-operations).

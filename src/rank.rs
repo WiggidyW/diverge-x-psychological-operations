@@ -375,7 +375,7 @@ mod tests {
 
     /// The prompts of the decisions put so far, in order.
     fn prompts(fake: &crate::decisions::fake::Fake) -> Vec<String> {
-        fake.put.lock().expect("the fake").iter().map(|put| put.1[0].as_text().expect("text").text.clone()).collect()
+        fake.put.borrow().iter().map(|put| put.1[0].as_text().expect("text").text.clone()).collect()
     }
 
     /// An agent that answers as `inner` does, and refuses a decision
@@ -442,13 +442,13 @@ mod tests {
             let bare = stage(&state, &a(json!({ "output_top": { "type": "fixed", "value": 2 } })), posts(&["a", "b", "c"])).await.expect("staged");
             assert_eq!((ids(&bare.passed), bare.failed.len(), fake.count()), (vec![("a", 1.0), ("b", 1.0)], 0, 0));
             // Rule 2: `a` is the first of four levels, `b` the last, `c` the third; two posts a decision.
-            *fake.decider.lock().expect("the fake") = Some(deciding(|id| match id { "a" => 0, "b" => 3, _ => 2 }, |_| 1.0));
+            fake.decider.send_replace(Some(deciding(|id| match id { "a" => 0, "b" => 3, _ => 2 }, |_| 1.0)));
             let mut scoring = one(json!({ "type": "score", "levels": ["bad", "fair", "good", "great"], "batch": 2, "author": true, "metrics": true }));
             scoring.output_threshold = Some(0.5);
             let given = stage(&state, &scoring, posts(&["a", "b", "c"])).await.expect("staged");
             // Rule 8: the best is 1, and `c`, two thirds of the way up the levels, is two thirds of the best.
             assert_eq!(ids(&given.passed), [("b", 1.0), ("c", 0.667)]);
-            let put = fake.put.lock().expect("the fake").clone();
+            let put = fake.put.borrow().clone();
             assert_eq!((put.len(), put[0].2.len(), put[1].2.len()), (2, 2, 1));
             assert_eq!((serde_json::to_value(&put[0].0).expect("JSON"), put[0].1[0].as_text().expect("text").text.as_str()), (json!({ "template": "aa11", "index": 0 }), "How good?"));
             let Question::Score { id, instructions, levels } = &put[0].2[0] else { panic!("a score") };
@@ -457,16 +457,16 @@ mod tests {
             let mut unsigned = posts(&["77"]);
             unsigned[0].author = None;
             stage(&state, &one(json!({ "type": "score", "levels": ["bad", "good"], "post_id": true, "author": true })), unsigned).await.expect("staged");
-            let last = fake.put.lock().expect("the fake").last().expect("a decision").2.clone();
+            let last = fake.put.borrow().last().expect("a decision").2.clone();
             let Question::Score { instructions, .. } = &last[0] else { panic!("a score") };
             assert_eq!(instructions[0].as_text().expect("text").text.as_str(), "Post 77, at https://x.com/i/web/status/77\npost 77");
             // Rule 3: one pool, each post as it was chosen, 1, 2 and 3 parts of 6: a third, two thirds and all of the best's.
-            *fake.decider.lock().expect("the fake") = Some(deciding(|_| 0, |id| match id { "a" => 1.0, "b" => 2.0, _ => 3.0 }));
+            fake.decider.send_replace(Some(deciding(|_| 0, |id| match id { "a" => 1.0, "b" => 2.0, _ => 3.0 })));
             let mut rank = one(json!({ "type": "rank", "instructions": "Which?" }));
             rank.output_top = Some(Top::Fixed { value: 2 });
             let ranked = stage(&state, &rank, posts(&["a", "b", "c"])).await.expect("staged");
             assert_eq!(ids(&ranked.passed), [("c", 1.0), ("b", 0.667)]);
-            let last = fake.put.lock().expect("the fake").last().expect("a decision").2.clone();
+            let last = fake.put.borrow().last().expect("a decision").2.clone();
             let Question::Choice { options, .. } = &last[0] else { panic!("a choice") };
             assert_eq!((last.len(), options.iter().map(|option| option.value.as_str()).collect::<Vec<_>>(), options[0].description.as_ref().expect("the post")[0].as_text().expect("text").text.as_str()), (1, vec!["a", "b", "c"], "post a"));
             // A post alone is chosen, and nobody is asked; and of no posts, nobody is asked anything.
@@ -483,7 +483,7 @@ mod tests {
             let fake = state.decisions_fake();
             // The score puts `a` at the first of four levels, `b` at the last and `c` at the third: shares 0, 0.6 and 0.4.
             // The rank gives `a` three parts of five, and `b` and `c` one each: shares 0.6, 0.2 and 0.2.
-            *fake.decider.lock().expect("the fake") = Some(deciding(|id| match id { "a" => 0, "b" => 3, _ => 2 }, |id| if id == "a" { 3.0 } else { 1.0 }));
+            fake.decider.send_replace(Some(deciding(|id| match id { "a" => 0, "b" => 3, _ => 2 }, |id| if id == "a" { 3.0 } else { 1.0 })));
             let wide = a(json!({ "structured_decisions": [
                 asking(json!({ "type": "score", "weight": 2, "instructions": "How good?", "levels": ["bad", "fair", "good", "great"] })),
                 asking(json!({ "type": "rank", "weight": 1, "agent": { "template": "bb22", "index": 3 }, "instructions": "Which?" }))
@@ -492,7 +492,7 @@ mod tests {
             // Rule 8: `a` has (2 x 0 + 0.6) / 3, `b` (2 x 0.6 + 0.2) / 3 and `c` (2 x 0.4 + 0.2) / 3; `b` is the best, and is 1.
             assert_eq!((ids(&staged.passed), staged.failed.len()), (vec![("b", 1.0), ("c", 0.714), ("a", 0.429)], 0));
             // Rule 9: agents that differ are both asked.
-            let asked: Vec<Value> = fake.put.lock().expect("the fake").iter().map(|put| serde_json::to_value(&put.0).expect("JSON")).collect();
+            let asked: Vec<Value> = fake.put.borrow().iter().map(|put| serde_json::to_value(&put.0).expect("JSON")).collect();
             assert!(asked.len() == 2 && asked.contains(&json!({ "template": "aa11", "index": 0 })) && asked.contains(&json!({ "template": "bb22", "index": 3 })), "{asked:?}");
             // With the weights the other way, the rank's choice is the best.
             let other = a(json!({ "structured_decisions": [
@@ -508,7 +508,7 @@ mod tests {
         block_on(async {
             let Some((state, _x)) = faked("rank_order").await else { return };
             let fake = state.decisions_fake();
-            *fake.decider.lock().expect("the fake") = Some(deciding(|_| 1, |_| 1.0));
+            fake.decider.send_replace(Some(deciding(|_| 1, |_| 1.0)));
             let levels = json!(["bad", "good"]);
             // Rule 9: three of one agent, one post a decision, and one of another between them.
             let it = a(json!({ "structured_decisions": [
@@ -518,7 +518,7 @@ mod tests {
                 asking(json!({ "type": "score", "instructions": "third", "levels": levels, "batch": 1 }))
             ] }));
             for _ in 0..5 {
-                fake.put.lock().expect("the fake").clear();
+                fake.put.send_modify(Vec::clear);
                 stage(&state, &it, posts(&["a", "b"])).await.expect("staged");
                 let theirs: Vec<String> = prompts(&fake).into_iter().filter(|prompt| prompt != "elsewhere").collect();
                 // The first is answered whole, both its batches, before the second begins.
@@ -533,7 +533,7 @@ mod tests {
         block_on(async {
             let Some((state, _x)) = faked("rank_failed").await else { return };
             let fake = state.decisions_fake();
-            *fake.decider.lock().expect("the fake") = Some(refusing(deciding(|id| usize::from(id == "b"), |_| 1.0)));
+            fake.decider.send_replace(Some(refusing(deciding(|id| usize::from(id == "b"), |_| 1.0))));
             let good = || asking(json!({ "type": "score", "weight": 1, "levels": ["bad", "good"] }));
             let bad = |weight: u64| asking(json!({ "type": "score", "weight": weight, "instructions": "Explode?", "levels": ["boom", "calm"], "agent": { "template": "bb22", "index": 0 } }));
             // Rule 10: the second fails. The first decides alone, whatever the second's weight was.
@@ -558,10 +558,10 @@ mod tests {
             let fake = state.decisions_fake();
             // Five posts, pools of two, two rounds; `e` is worth the most and `a` the least.
             let worth = |id: &str| match id { "a" => 1.0, "b" => 2.0, "c" => 3.0, "d" => 4.0, _ => 6.0 };
-            *fake.decider.lock().expect("the fake") = Some(deciding(|_| 0, worth));
+            fake.decider.send_replace(Some(deciding(|_| 0, worth)));
             let rank = one(json!({ "type": "rank", "instructions": "Which?", "pool": 2, "rounds": 2 }));
             let ranked = stage(&state, &rank, posts(&["a", "b", "c", "d", "e"])).await.expect("staged").passed;
-            let put = fake.put.lock().expect("the fake").clone();
+            let put = fake.put.borrow().clone();
             let pooled = |round: usize| put[round].2.iter().map(|question| match question { Question::Choice { options, .. } => options.iter().map(|option| option.value.as_str()).collect::<Vec<_>>().join(""), _ => String::new() }).collect::<Vec<_>>();
             // Rule 4: as they came, with none alone. `a` has 1/3 and `b` 2/3; of the
             // three, scaled by 3/2, `c` has 0.35, `d` 0.46 and `e` 0.69.
@@ -584,15 +584,15 @@ mod tests {
             // Rule 5, and an agent that cannot be asked.
             assert!(stage(&state, &scoring, posts(&["a"])).await.expect_err("no decider").contains("answers no structured decisions"));
             let answering = |answers: Value| -> crate::decisions::fake::Decider { std::sync::Arc::new(move |_: &[Question]| Ok(serde_json::from_value(answers.clone()).expect("answers"))) };
-            *fake.decider.lock().expect("the fake") = Some(answering(json!({ "a": { "score": 1.0, "probabilities": [0.0, 1.0] } })));
+            fake.decider.send_replace(Some(answering(json!({ "a": { "score": 1.0, "probabilities": [0.0, 1.0] } }))));
             assert!(stage(&state, &scoring, posts(&["a", "b"])).await.expect_err("left out").contains("left out the post b"));
-            *fake.decider.lock().expect("the fake") = Some(answering(json!({ "a": { "score": 1.0, "probabilities": [0.0, 0.5, 0.5] } })));
+            fake.decider.send_replace(Some(answering(json!({ "a": { "score": 1.0, "probabilities": [0.0, 0.5, 0.5] } }))));
             assert!(stage(&state, &scoring, posts(&["a"])).await.expect_err("too many").contains("3 probabilities, and there are 2 levels"));
-            *fake.decider.lock().expect("the fake") = Some(answering(json!({ "a": { "noul": 0.5 } })));
+            fake.decider.send_replace(Some(answering(json!({ "a": { "noul": 0.5 } }))));
             assert!(stage(&state, &scoring, posts(&["a"])).await.expect_err("no score").contains("is no score"));
             assert!(stage(&state, &rank, posts(&["a", "b"])).await.expect_err("no pool").contains("left out pool 0"));
             // A score the log did not reckon is reckoned here: 0.75 and 0.5, so the second is two thirds of the best.
-            *fake.decider.lock().expect("the fake") = Some(answering(json!({ "a": { "probabilities": [0.25, 0.75] }, "b": { "probabilities": [0.5, 0.5] } })));
+            fake.decider.send_replace(Some(answering(json!({ "a": { "probabilities": [0.25, 0.75] }, "b": { "probabilities": [0.5, 0.5] } }))));
             assert_eq!(ids(&stage(&state, &scoring, posts(&["a", "b"])).await.expect("staged").passed), [("a", 1.0), ("b", 0.667)]);
         });
     }

@@ -18,11 +18,14 @@
 //!    pictures; the civilization does not let the tool reach the agent; or
 //!    the agent's run ended and it answered nothing.
 //! 4. **Nothing is timed.** The watch ends when the agent's run does.
-//! 5. **The agents that may be asked are what the civilization lists** to
-//!    this tool: those its `structured_decision_agents` reach, and no
-//!    others of this civilization.
+//! 5. **The agents that may be asked are those its
+//!    `structured_decision_agents` names**, as the civilization has them
+//!    now: those listed, and those that carry one of the tags. The
+//!    civilization shows the tool any agent it asks for, so it asks for
+//!    those and no others, and never with an empty filter, which is every
+//!    agent.
 //! 6. **And what each other civilization lists to it**, of the civilizations its
-//!    `structured_decision_civilizations` reach: this civilization's records of
+//!    `structured_decision_civilizations` names, as in rule 5: this civilization's records of
 //!    them are listed, and through each, by `relay`, that civilization's
 //!    agents. What that civilization lets the record's account list is what
 //!    may be asked there. A civilization that cannot be reached lists none,
@@ -38,7 +41,7 @@ use diverge_sdk::container_proxy::inside::Client;
 use diverge_sdk::civilization::agent_log::Item;
 use diverge_sdk::civilization::endpoints::agents::{list, message};
 use diverge_sdk::civilization::endpoints::civilizations;
-use diverge_sdk::civilization::endpoints::logs::server::response::Entry;
+use diverge_sdk::civilization::endpoints::logs::Entry;
 use diverge_sdk::civilization::reference;
 use diverge_sdk::shared::containers::structured_decisions::Question;
 use diverge_sdk::shared::relay::Relay;
@@ -48,7 +51,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::arguments::{Agents, Civilizations};
 use crate::civilization::Civilization;
+use crate::state::Own;
 
 /// The agent a stage asks: rule 7.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -109,9 +114,54 @@ impl StructuredDecisionAgent {
 pub struct Reached {
     /// The agents.
     pub agents: Vec<StructuredDecisionAgent>,
-    /// Each civilization that listed none because it could not be reached,
-    /// with why.
-    pub unreached: Vec<String>,
+    /// The civilizations that could not be asked.
+    pub unreached: Vec<Unreached>,
+}
+
+/// Other civilizations that could not be asked for their agents.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unreached {
+    /// The route to it, as [`routed`] writes it. Nothing where which they
+    /// are could not be found out: it is any of them.
+    pub route: Option<String>,
+    /// Why.
+    pub why: String,
+}
+
+/// What is said of a request the authorizer refused, with what it `said`
+/// where it said more.
+fn unauthorized(doing: &str, said: Option<&str>) -> String {
+    let why = format!("this tool is not authorized to {doing}");
+    said.map_or_else(|| why.clone(), |said| format!("{why}: {said}"))
+}
+
+/// And of one it gave no answer to.
+fn undecided(doing: &str, error: &str) -> String {
+    format!("the authorizer gave no answer to whether this tool may {doing}: {error}")
+}
+
+/// The lists that find `agents`: rule 5. None where it names none.
+fn agent_lists(agents: &Agents) -> Vec<list::client::request::Filter> {
+    let mut lists = Vec::new();
+    if !agents.instances.is_empty() {
+        lists.push(list::client::request::Filter { agents: agents.instances.clone(), ..Default::default() });
+    }
+    if !agents.tags.is_empty() {
+        lists.push(list::client::request::Filter { any_tags: agents.tags.clone(), ..Default::default() });
+    }
+    lists
+}
+
+/// The lists that find `civilizations`: rule 6. None where it names none.
+fn civilization_lists(civilizations: &Civilizations) -> Vec<civilizations::list::client::request::Filter> {
+    let mut lists = Vec::new();
+    if !civilizations.ids.is_empty() {
+        lists.push(civilizations::list::client::request::Filter { ids: civilizations.ids.clone(), ..Default::default() });
+    }
+    if !civilizations.tags.is_empty() {
+        lists.push(civilizations::list::client::request::Filter { any_tags: civilizations.tags.clone(), ..Default::default() });
+    }
+    lists
 }
 
 /// What an agent answered a decision: by question id, the answer as
@@ -129,10 +179,11 @@ pub struct Decisions {
 }
 
 impl Decisions {
-    /// The agents one civilization lists to this tool: this one, or with
-    /// `relay`, another.
-    async fn listed(&self, client: &Client, relay: Option<Relay>) -> Result<Vec<StructuredDecisionAgent>, String> {
-        let request = list::client::request::Frame { relay: relay.clone(), ..Default::default() };
+    /// The agents one civilization has that pass `filter`: this one, or
+    /// with `relay`, another.
+    async fn listed(&self, client: &Client, relay: Option<Relay>, filter: list::client::request::Filter) -> Result<Vec<StructuredDecisionAgent>, String> {
+        const DOING: &str = "list the agents that may be asked";
+        let request = list::client::request::Frame { justification: Some("To find the agents that may rank posts for a psyop.".to_string()), relay: relay.clone(), filter, count: None };
         let (mut stream, _cancel) = self
             .civilization
             .open(client, "the list of agents", |handle| {
@@ -145,9 +196,9 @@ impl Decisions {
             match stream.next().await {
                 Some(Ok(list::server::response::Frame::Added(agent))) => agents.push(StructuredDecisionAgent { template: agent.template, index: agent.index, relay: relay.clone(), name: agent.name, tags: agent.tags }),
                 Some(Ok(list::server::response::Frame::Listed)) => return Ok(agents),
-                // No grant lets the tool list any agent of this civilization: it reaches none.
-                Some(Ok(list::server::response::Frame::Forbidden)) if relay.is_none() => return Ok(Vec::new()),
-                Some(Ok(list::server::response::Frame::Forbidden)) => return Err("it was refused: this civilization would not relay to it, or it lets this civilization's account list no agent".to_string()),
+                Some(Ok(list::server::response::Frame::Unauthorized)) => return Err(unauthorized(DOING, None)),
+                Some(Ok(list::server::response::Frame::UnauthorizedWithMessage(said))) => return Err(unauthorized(DOING, Some(&said))),
+                Some(Ok(list::server::response::Frame::UnauthorizedWithError(error))) => return Err(undecided(DOING, &error.0.to_string())),
                 Some(Ok(list::server::response::Frame::Error(error))) => return Err(format!("the civilization could not list the agents: {}", error.0)),
                 Some(Ok(_)) => {}
                 Some(Err(error)) => return Err(format!("the civilization did not finish listing the agents: {error}")),
@@ -156,10 +207,11 @@ impl Decisions {
         }
     }
 
-    /// This civilization's records of the other civilizations the tool may relay
-    /// to, by id: rule 6.
-    async fn civilizations(&self, client: &Client) -> Result<Vec<civilizations::CivilizationId>, String> {
-        let request = civilizations::list::client::request::Frame::default();
+    /// This civilization's records of the other civilizations that pass
+    /// `filter`, by id: rule 6.
+    async fn civilizations(&self, client: &Client, filter: civilizations::list::client::request::Filter) -> Result<Vec<civilizations::CivilizationId>, String> {
+        const DOING: &str = "list the other civilizations whose agents may be asked";
+        let request = civilizations::list::client::request::Frame { justification: Some("To find the civilizations whose agents may rank posts for a psyop.".to_string()), relay: None, filter, count: None };
         let (mut stream, _cancel) = self
             .civilization
             .open(client, "the list of civilizations", |handle| {
@@ -172,8 +224,9 @@ impl Decisions {
             match stream.next().await {
                 Some(Ok(civilizations::list::server::response::Frame::Added(civilization))) => ids.push(civilization.id),
                 Some(Ok(civilizations::list::server::response::Frame::Listed)) => return Ok(ids),
-                // No grant lets the tool list any civilization: it reaches none.
-                Some(Ok(civilizations::list::server::response::Frame::Forbidden)) => return Ok(Vec::new()),
+                Some(Ok(civilizations::list::server::response::Frame::Unauthorized)) => return Err(unauthorized(DOING, None)),
+                Some(Ok(civilizations::list::server::response::Frame::UnauthorizedWithMessage(said))) => return Err(unauthorized(DOING, Some(&said))),
+                Some(Ok(civilizations::list::server::response::Frame::UnauthorizedWithError(error))) => return Err(undecided(DOING, &error.0.to_string())),
                 Some(Ok(civilizations::list::server::response::Frame::Error(error))) => return Err(format!("the civilization could not list the other civilizations: {}", error.0)),
                 Some(Ok(_)) => {}
                 Some(Err(error)) => return Err(format!("the civilization did not finish listing the other civilizations: {error}")),
@@ -183,20 +236,40 @@ impl Decisions {
     }
 
     /// The agents that may be asked, as the civilizations have them now:
-    /// rules 5 and 6. `others` is whether the template names other
-    /// civilizations.
-    pub async fn structured_decision_agents(&self, client: &Client, others: bool) -> Result<Reached, String> {
+    /// rules 5 and 6.
+    pub async fn structured_decision_agents(&self, client: &Client, own: &Own) -> Result<Reached, String> {
         #[cfg(test)]
         if let Some(fake) = &self.fake {
-            return Ok(Reached { agents: fake.structured_decision_agents.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone(), unreached: Vec::new() });
+            return fake.reached();
         }
-        let mut reached = Reached { agents: self.listed(client, None).await?, unreached: Vec::new() };
-        if others {
-            for id in self.civilizations(client).await? {
-                match self.listed(client, Some(Relay(vec![id]))).await {
-                    Ok(agents) => reached.agents.extend(agents),
-                    Err(why) => reached.unreached.push(format!("the civilization {id}: {why}")),
+        let mut reached = Reached::default();
+        for filter in agent_lists(&own.structured_decision_agents) {
+            for agent in self.listed(client, None, filter).await? {
+                // One may be listed, and carry a tag as well.
+                if !reached.agents.iter().any(|known| known.template == agent.template && known.index == agent.index) {
+                    reached.agents.push(agent);
                 }
+            }
+        }
+        let mut others: Vec<civilizations::CivilizationId> = Vec::new();
+        for filter in civilization_lists(&own.structured_decision_civilizations) {
+            match self.civilizations(client, filter).await {
+                Ok(ids) => {
+                    for id in ids {
+                        if !others.contains(&id) {
+                            others.push(id);
+                        }
+                    }
+                }
+                Err(why) => reached.unreached.push(Unreached { route: None, why }),
+            }
+        }
+        for id in others {
+            let relay = Relay(vec![id]);
+            // Whatever it shows this civilization's account there.
+            match self.listed(client, Some(relay.clone()), list::client::request::Filter::default()).await {
+                Ok(agents) => reached.agents.extend(agents),
+                Err(why) => reached.unreached.push(Unreached { route: Some(routed(Some(&relay))), why: format!("the civilization {id}: {why}") }),
             }
         }
         Ok(reached)
@@ -211,7 +284,8 @@ impl Decisions {
         }
         use message::server::response::Frame;
         // Rule 1.
-        let request = message::client::request::Frame { agent: reference::Agent::TemplateIndex { template: agent.template.clone(), index: agent.index }, message: message::client::request::Message::StructuredDecisions { content, questions }, watch: Some(true), relay: agent.route() };
+        const DOING: &str = "put a decision to that agent";
+        let request = message::client::request::Frame { justification: Some("To have this agent rank posts for a psyop.".to_string()), agent: reference::Agent::TemplateIndex { template: agent.template.clone(), index: agent.index }, message: message::client::request::Message::StructuredDecisions { content, questions }, watch: Some(true), relay: agent.route() };
         let (mut stream, _cancel) = self
             .civilization
             .open(client, "the decision", |handle| {
@@ -233,7 +307,9 @@ impl Decisions {
                 // Rule 3.
                 Some(Ok(Frame::NoStructuredDecisions)) => return Err("that agent's image answers no structured decisions, so it cannot rank".to_string()),
                 Some(Ok(Frame::UnsupportedModalities(lacking))) => return Err(format!("that agent's image does not take what the decision holds: {}. A stage with `images` needs an agent that takes pictures", serde_json::to_string(&lacking).unwrap_or_default())),
-                Some(Ok(Frame::Forbidden)) => return Err("the civilization does not let this tool message that agent: it is not among the template's `structured_decision_agents`, nor on a civilization among its `structured_decision_civilizations` that lets it".to_string()),
+                Some(Ok(Frame::Unauthorized)) => return Err(unauthorized(DOING, None)),
+                Some(Ok(Frame::UnauthorizedWithMessage(said))) => return Err(unauthorized(DOING, Some(&said))),
+                Some(Ok(Frame::UnauthorizedWithError(error))) => return Err(undecided(DOING, &error.0.to_string())),
                 Some(Ok(Frame::NoChat)) => return Err("the civilization answered a decision as though it were a chat message".to_string()),
                 Some(Ok(Frame::Dropped)) => return Err("the agent took the decision, and its run ended with nothing kept of it".to_string()),
                 Some(Ok(Frame::Error(error))) => return Err(format!("the civilization could not put the decision to the agent: {}", error.0)),
@@ -249,7 +325,9 @@ impl Decisions {
 /// The civilization's part, played by a test.
 #[cfg(test)]
 pub mod fake {
-    use std::sync::{Arc, Mutex, PoisonError};
+    use std::sync::Arc;
+
+    use tokio::sync::watch;
 
     use super::*;
 
@@ -265,28 +343,40 @@ pub mod fake {
     #[derive(Default)]
     pub struct Fake {
         /// The agents that may be asked.
-        pub structured_decision_agents: Mutex<Vec<StructuredDecisionAgent>>,
+        pub structured_decision_agents: watch::Sender<Vec<StructuredDecisionAgent>>,
+        /// The civilizations that cannot be asked for theirs.
+        pub unreached: watch::Sender<Vec<Unreached>>,
+        /// Why the agents cannot be listed, where they cannot.
+        pub unlisted: watch::Sender<Option<String>>,
         /// Every decision put, in order.
-        pub put: Mutex<Vec<Put>>,
+        pub put: watch::Sender<Vec<Put>>,
         /// How decisions are answered. With none, they are refused.
-        pub decider: Mutex<Option<Decider>>,
+        pub decider: watch::Sender<Option<Decider>>,
     }
 
     impl Fake {
+        /// The agents that may be asked, as the test says.
+        pub fn reached(&self) -> Result<Reached, String> {
+            if let Some(why) = self.unlisted.borrow().clone() {
+                return Err(why);
+            }
+            Ok(Reached { agents: self.structured_decision_agents.borrow().clone(), unreached: self.unreached.borrow().clone() })
+        }
+
         /// A decision: rules 2 and 3.
         pub fn decide(&self, agent: &Whom, content: Vec<ContentBlock>, questions: Vec<Question>) -> Result<Answers, String> {
-            let decider = self.decider.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            let decider = self.decider.borrow().clone();
             let answered = match decider {
                 Some(decider) => decider(&questions),
                 None => Err("that agent's image answers no structured decisions, so it cannot rank".to_string()),
             };
-            self.put.lock().unwrap_or_else(PoisonError::into_inner).push((agent.clone(), content, questions));
+            self.put.send_modify(|put| put.push((agent.clone(), content, questions)));
             answered
         }
 
         /// How many decisions were put.
         pub fn count(&self) -> usize {
-            self.put.lock().unwrap_or_else(PoisonError::into_inner).len()
+            self.put.borrow().len()
         }
     }
 
@@ -301,6 +391,29 @@ pub mod fake {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn listed(lists: &impl Serialize) -> Value {
+        serde_json::to_value(lists).expect("JSON")
+    }
+
+    #[test]
+    fn only_those_named_are_listed_and_never_everyone() {
+        let agents = |value: serde_json::Value| agent_lists(&serde_json::from_value(value).expect("agents"));
+        let civilizations = |value: serde_json::Value| civilization_lists(&serde_json::from_value(value).expect("civilizations"));
+        // Rule 5: an empty filter is everyone, and none is made.
+        assert!(agents(serde_json::json!({ "instances": [], "tags": [] })).is_empty());
+        assert!(civilizations(serde_json::json!({ "ids": [], "tags": [] })).is_empty());
+        assert_eq!(listed(&agents(serde_json::json!({ "instances": [{ "template": "aa11", "index": 0 }], "tags": [] }))), serde_json::json!([{ "agents": [{ "template": "aa11", "index": 0 }] }]));
+        // What a filter holds passes only what is both: so one list for each.
+        assert_eq!(listed(&agents(serde_json::json!({ "instances": [{ "template": "aa11", "index": 0 }], "tags": ["a", "b"] }))), serde_json::json!([{ "agents": [{ "template": "aa11", "index": 0 }] }, { "any_tags": ["a", "b"] }]));
+        assert_eq!(listed(&civilizations(serde_json::json!({ "ids": ["3xK9"], "tags": ["judges"] }))), serde_json::json!([{ "ids": ["3xK9"] }, { "any_tags": ["judges"] }]));
+    }
+
+    #[test]
+    fn a_refusal_says_what_the_authorizer_said() {
+        assert_eq!(unauthorized("list agents", None), "this tool is not authorized to list agents");
+        assert_eq!(unauthorized("list agents", Some("ask Dana")), "this tool is not authorized to list agents: ask Dana");
+    }
 
     #[test]
     fn an_agent_is_named_by_its_template_its_index_and_its_route() {

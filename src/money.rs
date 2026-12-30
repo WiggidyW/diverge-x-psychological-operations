@@ -34,7 +34,7 @@
 //!    asked, and both are left what it did not spend when it ends.
 
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use chrono::{DateTime, TimeDelta, Utc};
 use sqlx::{PgPool, Row as _};
@@ -101,13 +101,13 @@ pub struct Holds {
     /// time.
     taking: tokio::sync::Mutex<()>,
     /// What is held, by all of them together.
-    held: Mutex<Mills>,
+    held: AtomicI64,
 }
 
 impl Holds {
     /// What is held now, by all the calls that run.
     pub fn held(&self) -> Mills {
-        *self.held.lock().unwrap_or_else(PoisonError::into_inner)
+        self.held.load(Ordering::SeqCst)
     }
 
     /// Hold `most` of `quota` for `call`, which could cost that:
@@ -129,7 +129,7 @@ impl Holds {
             };
             return Err(Failure::Quota(format!("the quota does not cover this: `{call}` could cost {} US dollars, and {} is left of the {} this agent may spend at X in 24 hours.{holding}{frees}", usd(most), usd(free), usd(quota))));
         }
-        *self.held.lock().unwrap_or_else(PoisonError::into_inner) += most;
+        self.held.fetch_add(most, Ordering::SeqCst);
         Ok(Hold { holds: Arc::clone(self), left: AtomicI64::new(most), spent: AtomicI64::new(0), taken: None })
     }
 }
@@ -200,7 +200,7 @@ impl Hold {
             freed = mills.clamp(0, left);
             Some(left - freed)
         });
-        *self.holds.held.lock().unwrap_or_else(PoisonError::into_inner) -= freed;
+        self.holds.held.fetch_sub(freed, Ordering::SeqCst);
     }
 }
 

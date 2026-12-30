@@ -27,11 +27,11 @@
 //!    check them before the first approval, so only what could not be
 //!    one is refused.
 
-use std::sync::{Mutex, PoisonError};
 
 use base64::Engine as _;
 use chrono::{DateTime, TimeDelta, Utc};
 use sha2::{Digest as _, Sha256};
+use tokio::sync::watch;
 
 use crate::credentials;
 use crate::money;
@@ -79,23 +79,23 @@ struct Approved {
 /// Where a sign-in stands.
 #[derive(Default)]
 pub struct Signing {
-    attempt: Mutex<Option<Attempt>>,
-    approved: Mutex<Option<Approved>>,
-    failed: Mutex<Option<String>>,
+    attempt: watch::Sender<Option<Attempt>>,
+    approved: watch::Sender<Option<Approved>>,
+    failed: watch::Sender<Option<String>>,
 }
 
 impl Signing {
     /// The handle of the account X approved and no person has
     /// confirmed, and why the last approval failed, where either is.
     pub fn stands(&self) -> (Option<String>, Option<String>) {
-        (self.approved.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|approved| approved.handle.clone()), self.failed.lock().unwrap_or_else(PoisonError::into_inner).clone())
+        (self.approved.borrow().as_ref().map(|approved| approved.handle.clone()), self.failed.borrow().clone())
     }
 
     /// Forget everything of a sign-in: rule 5.
     pub fn forget(&self) {
-        *self.attempt.lock().unwrap_or_else(PoisonError::into_inner) = None;
-        *self.approved.lock().unwrap_or_else(PoisonError::into_inner) = None;
-        *self.failed.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        self.attempt.send_replace(None);
+        self.approved.send_replace(None);
+        self.failed.send_replace(None);
     }
 }
 
@@ -119,13 +119,13 @@ pub async fn begun(state: &State) -> Result<String, String> {
     let attempt = Attempt { state: secret(24)?, verifier: secret(48)? };
     let address = format!("{AUTHORIZE}?response_type=code&client_id={}&redirect_uri={}&scope={}&state={}&code_challenge={}&code_challenge_method=S256", encoded(&app.client_id), encoded(&redirect()), encoded(SCOPES), encoded(&attempt.state), encoded(&challenge(&attempt.verifier)));
     state.signing.forget();
-    *state.signing.attempt.lock().unwrap_or_else(PoisonError::into_inner) = Some(attempt);
+    state.signing.attempt.send_replace(Some(attempt));
     Ok(address)
 }
 
 /// X's return, read: rule 4.
 async fn read(state: &State, code: Option<&str>, said: Option<&str>, error: Option<&str>, now: DateTime<Utc>) -> Result<String, String> {
-    let attempt = state.signing.attempt.lock().unwrap_or_else(PoisonError::into_inner).take();
+    let attempt = state.signing.attempt.send_replace(None);
     let Some(attempt) = attempt else { return Err("X sent the browser back, and this tool had asked no approval: click Approve the app in the panel, and approve it again".to_string()) };
     if let Some(error) = error {
         return Err(format!("X did not approve the app: {error}"));
@@ -143,7 +143,7 @@ async fn read(state: &State, code: Option<&str>, said: Option<&str>, error: Opti
     money::spend(state.store.instance(&state.client).await?, "sign_in", money::USER, now).await?;
     crate::balance::spent(image, &app.client_id, money::USER).await?;
     let handle = me.handle.clone();
-    *state.signing.approved.lock().unwrap_or_else(PoisonError::into_inner) = Some(Approved { user_id: me.id, handle: me.handle, access_token: tokens.access_token, refresh_token: tokens.refresh_token, expires_at: now + TimeDelta::seconds(tokens.expires_in) });
+    state.signing.approved.send_replace(Some(Approved { user_id: me.id, handle: me.handle, access_token: tokens.access_token, refresh_token: tokens.refresh_token, expires_at: now + TimeDelta::seconds(tokens.expires_in) }));
     Ok(handle)
 }
 
@@ -152,14 +152,14 @@ async fn read(state: &State, code: Option<&str>, said: Option<&str>, error: Opti
 /// person to be shown.
 pub async fn returned(state: &State, code: Option<&str>, said: Option<&str>, error: Option<&str>, now: DateTime<Utc>) -> Result<String, String> {
     let outcome = read(state, code, said, error, now).await;
-    *state.signing.failed.lock().unwrap_or_else(PoisonError::into_inner) = outcome.as_ref().err().cloned();
+    state.signing.failed.send_replace(outcome.as_ref().err().cloned());
     outcome
 }
 
 /// A person confirms the account X approved: rule 5. It is saved as
 /// the agent's, and the gate is told. Answers its handle.
 pub async fn confirmed(state: &State, now: DateTime<Utc>) -> Result<String, String> {
-    let approved = state.signing.approved.lock().unwrap_or_else(PoisonError::into_inner).take();
+    let approved = state.signing.approved.send_replace(None);
     let Some(approved) = approved else { return Err("X has approved no account yet: sign in, click Approve the app, and approve it".to_string()) };
     let instance = state.store.instance(&state.client).await?;
     sqlx::query(
@@ -271,7 +271,7 @@ mod tests {
             fake.answer(200, json!({ "token_type": "bearer", "access_token": "access-9", "refresh_token": "refresh-9", "expires_in": 7200, "scope": SCOPES }));
             fake.answer(200, json!({ "data": { "id": "100", "username": "alice", "name": "Alice" } }));
             assert_eq!(returned(&state, Some("code/2"), Some(&member(&address, "state")), None, at(0)).await, Ok("alice".to_string()));
-            let asked = fake.asked.lock().expect("the fake").clone();
+            let asked = fake.asked.borrow().clone();
             assert_eq!((asked[0].path.as_str(), asked[0].authorization.as_str()), ("/oauth2/token", "Basic YXBwLTE6c2VjcmV0LTE="));
             assert!(asked[0].body.starts_with("grant_type=authorization_code&code=code%2F2&redirect_uri=http%3A%2F%2F127.0.0.1%3A14978%2Fx-psychological-operations%2Fcallback&code_verifier="), "{}", asked[0].body);
             // The verifier shown is the one whose hash X was given.

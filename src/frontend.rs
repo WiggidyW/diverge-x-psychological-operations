@@ -308,10 +308,10 @@ mod tests {
             assert_eq!(status["x_app"], json!({ "description": DESCRIPTION, "website": WEBSITE, "callback": "http://127.0.0.1:14978/x-psychological-operations/callback" }));
             // While credits are asked for, it says how much, and nothing the X App is registered with.
             state.mode.send_replace(Mode::Credits);
-            *state.credits.lock().expect("what is wanted") = Some(crate::credits::Wanted { balance: -30, minimum: 2500 });
+            state.credits.send_replace(Some(crate::credits::Wanted { balance: -30, minimum: 2500 }));
             let Json(status) = super::status(State(state.clone())).await;
             assert_eq!((status["credits"].clone(), status.get("x_app")), (json!({ "balance": -0.03, "minimum": 2.5, "add": 2.53 }), None));
-            *state.credits.lock().expect("what is wanted") = None;
+            state.credits.send_replace(None);
             // An approved account is stated by its handle, and its tokens are not.
             state.mode.send_replace(Mode::Account);
             let address = oauth::begun(&state).await.expect("an address");

@@ -47,7 +47,6 @@
 
 use std::io::Write as _;
 use std::process::Stdio;
-use std::sync::{PoisonError, RwLock};
 use std::time::Duration;
 
 use serde::Serialize;
@@ -125,7 +124,7 @@ pub fn showing(state: &State) -> Option<Shown> {
     let mode = *state.mode.borrow();
     let mut shown = shown(mode)?;
     if mode == Mode::Deliver
-        && let Some(front) = state.front.lock().unwrap_or_else(PoisonError::into_inner).as_deref()
+        && let Some(front) = state.front.borrow().as_deref()
     {
         shown.address = crate::deliver::address(front);
     }
@@ -189,11 +188,11 @@ pub struct Desktop {
     /// Whether the console's profile is in use: from its browser's
     /// start until that browser has ended and the profile is kept.
     pub console: watch::Sender<bool>,
-    status: RwLock<Status>,
+    status: watch::Sender<Status>,
     /// The page the browser is at, in a test: what [`Desktop::page`]
     /// answers in the browser's place.
     #[cfg(test)]
-    pub shows: std::sync::Mutex<Option<String>>,
+    pub shows: watch::Sender<Option<String>>,
 }
 
 impl Default for Desktop {
@@ -201,9 +200,9 @@ impl Default for Desktop {
         Desktop {
             viewers: watch::Sender::new(0),
             console: watch::Sender::new(false),
-            status: RwLock::new(Status { display: false, browser: "stopped", detail: None }),
+            status: watch::Sender::new(Status { display: false, browser: "stopped", detail: None }),
             #[cfg(test)]
-            shows: std::sync::Mutex::new(None),
+            shows: watch::Sender::new(None),
         }
     }
 }
@@ -211,21 +210,23 @@ impl Default for Desktop {
 impl Desktop {
     /// What has become of it.
     pub fn status(&self) -> Status {
-        self.status.read().unwrap_or_else(PoisonError::into_inner).clone()
+        self.status.borrow().clone()
     }
 
     /// The page the browser is at, as HTML: what a person sees, as
     /// the browser holds it at this moment.
     pub async fn page(&self) -> Result<String, String> {
         #[cfg(test)]
-        if let Some(shows) = self.shows.lock().unwrap_or_else(PoisonError::into_inner).clone() {
+        let shows = self.shows.borrow().clone();
+        #[cfg(test)]
+        if let Some(shows) = shows {
             return Ok(shows);
         }
         captured().await
     }
 
     fn say(&self, display: bool, browser: &'static str, detail: Option<String>) {
-        *self.status.write().unwrap_or_else(PoisonError::into_inner) = Status { display, browser, detail };
+        self.status.send_replace(Status { display, browser, detail });
     }
 }
 

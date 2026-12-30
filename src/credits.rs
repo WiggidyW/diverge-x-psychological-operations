@@ -38,10 +38,12 @@
 //!    to show the console has it.
 //! 9. **One call of this tool asks at a time.** Another waits for it,
 //!    within its own time.
+//! 10. **Where the authorizer refuses the request, the wait ends at
+//!     once**, with what it said: nobody is asked again until the tool
+//!     next starts.
 //!
 //! [`Pace::poll`]: crate::gate::Pace::poll
 
-use std::sync::PoisonError;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -59,6 +61,9 @@ use crate::money::usd;
 use crate::read::said;
 use crate::state::State;
 use crate::x::client::Failure;
+
+/// Why people are asked, for whoever authorizes it.
+const WHY: &str = "To ask people to add credits to the X App, whose balance is short.";
 
 /// How long, in seconds, a call waits for a person where it does not
 /// say.
@@ -151,7 +156,7 @@ struct Leaving<'a>(&'a State);
 
 impl Drop for Leaving<'_> {
     fn drop(&mut self) {
-        *self.0.credits.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        self.0.credits.send_replace(None);
         self.0.mode.send_if_modified(|mode| {
             let crediting = *mode == Mode::Credits;
             if crediting {
@@ -179,7 +184,7 @@ struct Console<'a> {
 /// What the frontend's panel shows of what is asked for, where
 /// something is.
 pub fn shown(state: &State) -> Option<Value> {
-    let wanted = (*state.credits.lock().unwrap_or_else(PoisonError::into_inner))?;
+    let wanted = (*state.credits.borrow())?;
     Some(json!({ "balance": usd(wanted.balance), "minimum": usd(wanted.minimum), "add": usd((wanted.minimum - wanted.balance).max(0)) }))
 }
 
@@ -203,6 +208,7 @@ pub async fn request(state: &State, minimum: Mills, timeout: Duration) -> Result
         return Err(Failure::Broken(format!("the X App's balance is {}, and {} is wanted, but this tool is not idle, so nobody can be shown X's console to add credits there: `get_status` says what it waits for", usd(has.mills), usd(minimum))));
     }
     let own = state.own()?;
+    let refused = |has: Balance, why: &str| Failure::Broken(format!("nobody is asked for credits: {why}. The X App's balance is {}, as X stated it at {}, and {} was wanted", usd(has.mills), said(has.fetched), usd(minimum)));
     let ran_out = |has: Balance| Failure::Broken(format!("nobody added enough credits in {} seconds: the X App's balance is {}, as X stated it at {}, and {} was wanted. `{}` asks again", timeout.as_secs(), usd(has.mills), said(has.fetched), usd(minimum), balance::REQUEST));
     // Rule 9.
     let Ok(_one) = tokio::time::timeout_at(until, state.crediting.lock()).await else { return Err(ran_out(has)) };
@@ -223,16 +229,20 @@ pub async fn request(state: &State, minimum: Mills, timeout: Duration) -> Result
         if Instant::now() >= until {
             break Err(ran_out(has));
         }
+        // Rule 10.
+        if let Some(why) = state.asks.refused() {
+            break Err(refused(has, why));
+        }
         let Some(shown) = console.as_mut() else {
             // Rules 2 and 3.
             if matches!(*state.mode.borrow(), Mode::Idle | Mode::Deliver)
                 && let Some(lock) = Lock::tried(&state.store.image_url(&state.client)).await?
             {
-                *state.credits.lock().unwrap_or_else(PoisonError::into_inner) = Some(Wanted { balance: has.mills, minimum });
+                state.credits.send_replace(Some(Wanted { balance: has.mills, minimum }));
                 // Taken from the delivery of the write queue, where that was on: it is told, and withdraws what it asks.
                 state.mode.send_replace(Mode::Credits);
                 state.queued.notify_one();
-                console = Some(Console { lock, asking: Asking::begun(true), short: minimum - has.mills, leaving: Leaving(state) });
+                console = Some(Console { lock, asking: Asking::begun(true, WHY), short: minimum - has.mills, leaving: Leaving(state) });
                 continue;
             }
             tokio::time::sleep_until((Instant::now() + state.pace.every).min(until)).await;
@@ -244,10 +254,10 @@ pub async fn request(state: &State, minimum: Mills, timeout: Duration) -> Result
         if !shown.lock.held().await {
             break Err(Failure::Broken("the image's lock was lost while this tool asked for credits: nobody is asked any more, and `request_credits` asks again".to_string()));
         }
-        *state.credits.lock().unwrap_or_else(PoisonError::into_inner) = Some(Wanted { balance: has.mills, minimum });
+        state.credits.send_replace(Some(Wanted { balance: has.mills, minimum }));
         // Rule 4: what the request says is what is short now.
         if shown.short != minimum - has.mills {
-            std::mem::replace(&mut shown.asking, Asking::begun(true)).ended().await;
+            std::mem::replace(&mut shown.asking, Asking::begun(true, WHY)).ended().await;
             shown.short = minimum - has.mills;
         }
         let reply = shown.asking.pass(state, &text(own.agent.name.as_deref(), has.mills, minimum, asks::frontend(own).as_deref()), &state.credited).await;
@@ -496,6 +506,28 @@ mod tests {
             checked(&bob);
             assert!(matches!(third.await.expect("the call"), Ok(Answered::Value(_))));
             assert_eq!((mode(&bob), free(&bob).await), (Mode::Idle, true));
+        });
+    }
+
+    #[test]
+    fn a_refused_request_ends_the_wait_and_nobody_is_asked_again() {
+        block_on(async {
+            let Some((state, fake)) = idle("credits_refused", 100).await else { return };
+            let asks = state.asks_fake();
+            let waiting = requesting(&state, 500, HOUR);
+            until(|| asks.texts().len() == 1, "the request").await;
+            // Rule 10.
+            asks.end(0, Ended::Refused(Some("no more this month".to_string())));
+            let refused = waiting.await.expect("the call").expect_err("refused").to_string();
+            assert!(refused.starts_with("nobody is asked for credits: this tool is not authorized to ask people for anything: no more this month. The X App's balance is 0.1") && refused.ends_with("and 0.5 was wanted"), "{refused}");
+            // Rule 8, as for any other end.
+            assert_eq!((mode(&state), shown(&state), free(&state).await), (Mode::Idle, None, true));
+            // Asked for again, the call ends as soon, and nobody is asked.
+            let again = request(&state, 500, HOUR).await.expect_err("refused").to_string();
+            assert!(again.contains("no more this month"), "{again}");
+            assert_eq!((asks.texts().len(), mode(&state), free(&state).await, fake.count()), (1, Mode::Idle, true, 0));
+            // Rule 1: one the balance covers is answered still.
+            assert!(matches!(request(&state, 50, HOUR).await, Ok(Answered::Value(_))));
         });
     }
 }

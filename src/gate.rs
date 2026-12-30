@@ -193,22 +193,28 @@ pub struct Asking {
     from: Instant,
     /// Whether its request takes an answer.
     respondable: bool,
+    /// Why it is made, for whoever authorizes it.
+    why: &'static str,
 }
 
 impl Asking {
     /// A request not made yet, which takes an answer where
-    /// `respondable`.
-    pub fn begun(respondable: bool) -> Asking {
-        Asking { standing: None, from: Instant::now(), respondable }
+    /// `respondable`, and is made for `why`.
+    pub fn begun(respondable: bool, why: &'static str) -> Asking {
+        Asking { standing: None, from: Instant::now(), respondable, why }
     }
 
     /// One pass: the request of `text` is made where none stands and
     /// one may be, and then waited on, until it ends, the time to
     /// look again comes, or `told` is told. Answers what someone
-    /// answered it with, where someone did.
+    /// answered it with, where someone did. Once the authorizer refused
+    /// a request none is made, and a pass only waits.
     pub async fn pass(&mut self, state: &State, text: &str, told: &Notify) -> Option<Vec<ContentBlock>> {
-        if self.standing.is_none() && Instant::now() >= self.from {
-            self.standing = state.asks.ask(&state.client, text, self.respondable).await;
+        if self.standing.is_none()
+            && Instant::now() >= self.from
+            && let Ok(own) = state.own()
+        {
+            self.standing = state.asks.ask(&state.client, own, text, self.why, self.respondable).await;
             if self.standing.is_none() {
                 self.from = Instant::now() + state.pace.later;
             }
@@ -218,6 +224,11 @@ impl Asking {
             Some(Ended::Answered(reply)) => {
                 self.standing = None;
                 Some(reply)
+            }
+            Some(Ended::Refused(said)) => {
+                self.standing = None;
+                state.asks.refuse(said);
+                None
             }
             Some(Ended::Over) => {
                 self.standing = None;
@@ -240,7 +251,11 @@ impl Asking {
 async fn stood(state: &State, need: Need, mut lock: Option<&mut Lock>) -> Result<(), String> {
     let own = state.own()?;
     let text = text(need == Need::App, own.agent.name.as_deref(), asks::frontend(own).as_deref());
-    let mut asking = Asking::begun(false);
+    let why = match need {
+        Need::App => "To ask people to register the X App this tool calls X with.",
+        Need::Account => "To ask people to sign the agent this tool is of in to X.",
+    };
+    let mut asking = Asking::begun(false, why);
     let outcome = loop {
         match met(state, need).await {
             Ok(true) => break Ok(()),
@@ -458,6 +473,42 @@ mod tests {
             asks.refusing.store(false, std::sync::atomic::Ordering::SeqCst);
             until(|| asks.texts().len() == 1, "the request is made once the civilization takes it").await;
             gate.abort();
+        });
+    }
+
+    #[test]
+    fn a_refusal_is_respected_and_what_is_wanted_may_still_come() {
+        block_on(async {
+            let Some((state, _x)) = faked("gate_unauthorized").await else { return };
+            seed(&state, true, None).await;
+            let asks = state.asks_fake();
+            let gate = tokio::spawn(run(Arc::clone(&state)));
+            until(|| asks.texts().len() == 1, "the account is asked for").await;
+            assert_eq!(crate::read::get_status(&state, at(0)).await.expect("the status").get("nobody_asked"), None);
+            asks.end(0, Ended::Refused(None));
+            until(|| state.asks.refused().is_some(), "the refusal is kept").await;
+            // Well past when a request that was lost is made again.
+            tokio::time::sleep(state.pace.later * 3).await;
+            assert_eq!((asks.texts().len(), mode(&state)), (1, Mode::Account));
+            assert_eq!(crate::read::get_status(&state, at(0)).await.expect("the status")["nobody_asked"], "this tool is not authorized to ask people for anything");
+            // A person who opens the page by themselves signs in all the same.
+            seed(&state, false, Some(at(172_800))).await;
+            until(|| mode(&state) == Mode::Idle, "the tool lacks nothing").await;
+            assert_eq!(asks.texts().len(), 1);
+            gate.abort();
+        });
+    }
+
+    #[test]
+    fn a_tool_whose_template_names_nobody_asks_nobody() {
+        block_on(async {
+            let nobody = crate::state::Own { requests: crate::arguments::Requests::default(), ..crate::state::own() };
+            let fake = Arc::new(crate::asks::fake::Fake::default());
+            let asks = crate::asks::Asks::of(Arc::clone(&fake));
+            let client = diverge_sdk::container_proxy::inside::Client::default();
+            assert!(asks.ask(&client, &nobody, "Look.", "a test", false).await.is_none());
+            assert!(asks.ask(&client, &crate::state::own(), "Look.", "a test", false).await.is_some());
+            assert_eq!(fake.texts(), ["Look."]);
         });
     }
 }

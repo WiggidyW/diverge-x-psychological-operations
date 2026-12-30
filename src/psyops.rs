@@ -8,7 +8,11 @@
 //! 2. **A psyop that could not run is refused when it is set**, with
 //!    why: no source, a number out of range, a stage that lacks what
 //!    its kind needs, or a stage whose agent is not one the template's
-//!    `structured_decision_agents` reach.
+//!    `structured_decision_agents` names. And it is refused at every
+//!    step of a run while one of its agents is not, as the civilizations
+//!    have them then: an agent that lost its tag is asked nothing, and
+//!    the psyop runs again once it is set with another, or that one may
+//!    be asked again.
 //! 3. **Setting a psyop of a name there is replaces it.** What it
 //!    delivered is still remembered, and a run of it that is begun is
 //!    scrapped, since its stages may not be the same.
@@ -426,7 +430,7 @@ fn ran(kept: &Kept, of: &mut Map<String, Value>) {
 
 /// What is said of a psyop that runs now, where one does.
 fn running(state: &State, name: &str) -> bool {
-    state.running.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains_key(name)
+    state.running.borrow().contains_key(name)
 }
 
 /// The agents a stage may ask: what the civilizations list to the tool, less
@@ -435,9 +439,50 @@ fn running(state: &State, name: &str) -> bool {
 /// it is not until the stage has answered.
 async fn reached(state: &State) -> Result<Reached, String> {
     let own = state.own()?;
-    let mut reached = state.decisions.structured_decision_agents(&state.client, own.others()).await?;
+    let mut reached = state.decisions.structured_decision_agents(&state.client, own).await?;
     reached.agents.retain(|known| known.relay.is_some() || known.template != own.agent.template || known.index != own.agent.index);
     Ok(reached)
+}
+
+/// The agents `psyop` names that may not be asked, as the civilizations
+/// have them now: rule 2. An error where whether one may be could not be
+/// found out.
+pub async fn strangers<'a>(state: &State, psyop: &'a Psyop) -> Result<Vec<&'a Whom>, String> {
+    let (mut strangers, mut unknown): (Vec<&Whom>, Option<String>) = (Vec::new(), None);
+    // One that names nobody asks the civilization for nothing.
+    if psyop.decisions().next().is_none() {
+        return Ok(strangers);
+    }
+    let unchecked = |why: &str| format!("whether the agents its stages name may be asked could not be checked: {why}");
+    let reached = reached(state).await.map_err(|why| unchecked(&why))?;
+    for decision in psyop.decisions() {
+        let agent = &decision.agent;
+        if strangers.contains(&agent) || reached.agents.iter().any(|known| known.is(agent)) {
+            continue;
+        }
+        if let Some(route) = agent.route().map(|route| routed(Some(&route)))
+            && let Some(unreached) = reached.unreached.iter().find(|unreached| unreached.route.as_ref().is_none_or(|unreached| *unreached == route))
+        {
+            unknown = unknown.or_else(|| Some(unchecked(&unreached.why)));
+            continue;
+        }
+        strangers.push(agent);
+    }
+    // What is known to be wrong is said first.
+    match unknown {
+        Some(why) if strangers.is_empty() => Err(why),
+        _ => Ok(strangers),
+    }
+}
+
+/// What is said of agents that may not be asked: each, as a stage names
+/// it.
+pub fn stranger(strangers: &[&Whom]) -> String {
+    let named: Vec<String> = strangers.iter().map(|agent| serde_json::to_string(agent).unwrap_or_default()).collect();
+    match named.as_slice() {
+        [one] => format!("it names the agent {one}, which is not one of this tool's structured decision agents"),
+        all => format!("it names the agents {}, which are not among this tool's structured decision agents", all.join(" and ")),
+    }
 }
 
 /// `set_psyop`: rules 2, 3 and 5.
@@ -445,13 +490,9 @@ pub async fn set(state: &State, name: &str, psyop: Psyop, now: DateTime<Utc>) ->
     named(name)?;
     check(&psyop)?;
     // Rule 2: who its agents are.
-    let asked: Vec<&Whom> = psyop.decisions().map(|decision| &decision.agent).collect();
-    if !asked.is_empty() {
-        let reached = reached(state).await?;
-        if let Some(stranger) = asked.into_iter().find(|agent| !reached.agents.iter().any(|known| known.is(agent))) {
-            let unreached = if reached.unreached.is_empty() { String::new() } else { format!(". Some civilizations could not be asked for their agents: {}", reached.unreached.join("; ")) };
-            return Err(format!("a stage names the agent {}, which is not one of this tool's structured decision agents: `list_structured_decision_agents` answers who can be named{unreached}", serde_json::to_string(stranger).unwrap_or_default()));
-        }
+    let strangers = strangers(state, &psyop).await.map_err(|why| format!("the psyop is not set: {why}"))?;
+    if !strangers.is_empty() {
+        return Err(format!("the psyop is not set: {}. `list_structured_decision_agents` answers who can be named", stranger(&strangers)));
     }
     // Rule 5.
     if running(state, name) {
@@ -553,7 +594,7 @@ pub async fn structured_decision_agents(state: &State, asked: Asked<'_>) -> Resu
     })?;
     let mut answered = page::answered("structured_decision_agents", page.iter().map(|known| json!(known)).collect(), more_before, more_after);
     if !reached.unreached.is_empty() {
-        answered["unreached"] = json!(reached.unreached);
+        answered["unreached"] = json!(reached.unreached.iter().map(|unreached| &unreached.why).collect::<Vec<_>>());
     }
     Ok(answered)
 }
@@ -689,12 +730,12 @@ pub mod tests {
             // And is never named by its name.
             assert!(serde_json::from_value::<Psyop>(json!({ "sources": [{ "type": "timeline" }], "stages": [{ "structured_decisions": [{ "type": "rank", "weight": 1, "agent": { "name": "judge" }, "instructions": "Which?" }] }] })).is_err());
             assert!(set(&state, "a", psyop(ranked.clone()), at(1)).await.expect_err("no agent").contains("is not one of this tool's structured decision agents"));
-            state.decisions_fake().structured_decision_agents.lock().expect("the fake").push(judge());
+            state.decisions_fake().structured_decision_agents.send_modify(|agents| agents.push(judge()));
             assert_eq!(set(&state, "a", psyop(ranked), at(1)).await, Ok(json!({ "name": "a", "replaced": false, "max_cost": 0.5 })));
             // One of the same template and index on another civilization is another agent.
             let elsewhere = json!({ "sources": [{ "type": "timeline" }], "stages": [{ "structured_decisions": [{ "type": "rank", "weight": 1, "agent": { "template": "aa11", "index": 0, "relay": ["3xK9"] }, "instructions": "Which?" }] }] });
             assert!(set(&state, "a", psyop(elsewhere.clone()), at(2)).await.expect_err("no agent").contains("is not one of this tool's structured decision agents"));
-            state.decisions_fake().structured_decision_agents.lock().expect("the fake").push(StructuredDecisionAgent { relay: Some(serde_json::from_value(json!(["3xK9"])).expect("a route")), ..judge() });
+            state.decisions_fake().structured_decision_agents.send_modify(|agents| agents.push(StructuredDecisionAgent { relay: Some(serde_json::from_value(json!(["3xK9"])).expect("a route")), ..judge() }));
             assert_eq!(set(&state, "a", psyop(elsewhere), at(2)).await, Ok(json!({ "name": "a", "replaced": true, "max_cost": 0.5 })));
             let listed = structured_decision_agents(&state, Asked::default()).await.expect("listed");
             assert_eq!(listed["structured_decision_agents"], json!([
@@ -702,7 +743,7 @@ pub mod tests {
                 { "template": "aa11", "index": 0, "relay": ["3xK9"], "name": "judge", "tags": ["structured-decisions"] }
             ]));
             // The agent the tool is of is never one of them, though the civilization lists it: it is the one waiting.
-            state.decisions_fake().structured_decision_agents.lock().expect("the fake").push(StructuredDecisionAgent { template: "9f2c".to_string(), index: 0, relay: None, name: Some("alice".to_string()), tags: Vec::new() });
+            state.decisions_fake().structured_decision_agents.send_modify(|agents| agents.push(StructuredDecisionAgent { template: "9f2c".to_string(), index: 0, relay: None, name: Some("alice".to_string()), tags: Vec::new() }));
             assert_eq!(structured_decision_agents(&state, Asked::default()).await.expect("listed")["structured_decision_agents"].as_array().expect("agents").len(), 2);
             let itself = json!({ "sources": [{ "type": "timeline" }], "stages": [{ "structured_decisions": [{ "type": "rank", "weight": 1, "agent": { "template": "9f2c", "index": 0 }, "instructions": "Which?" }] }] });
             assert!(set(&state, "own", psyop(itself), at(2)).await.expect_err("itself").contains("is not one of this tool's structured decision agents"));
@@ -717,11 +758,11 @@ pub mod tests {
             assert_eq!(listed, json!({ "psyops": [{ "name": "a", "sources": 1, "stages": 1, "max_cost": 0.5, "running": false }, { "name": "b", "sources": 1, "stages": 0, "max_cost": 0.5, "running": false }], "more_before": false, "more_after": false }));
             assert_eq!(list(&state, Asked { after: Some("a"), before: None, count: Some(1) }).await.expect("listed")["psyops"][0]["name"], json!("b"));
             // Rule 5.
-            state.running.lock().expect("running").insert("b".to_string(), std::sync::Arc::default());
+            state.running.send_modify(|running| drop(running.insert("b".to_string(), std::sync::Arc::default())));
             assert!(set(&state, "b", psyop(bare), at(3)).await.expect_err("runs").contains("runs now"));
             assert!(remove(&state, "b").await.expect_err("runs").contains("runs now"));
             assert_eq!(get(&state, "b").await.expect("a psyop")["running"], json!(true));
-            state.running.lock().expect("running").clear();
+            state.running.send_modify(std::collections::HashMap::clear);
             // Rule 4.
             let instance = state.store.instance(&state.client).await.expect("the database");
             sqlx::query("insert into delivered (psyop, post_id) values ('b', '1'), ('a', '1')").execute(instance).await.expect("delivered");
