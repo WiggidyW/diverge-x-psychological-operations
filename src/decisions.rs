@@ -140,6 +140,15 @@ fn undecided(doing: &str, error: &str) -> String {
     format!("the authorizer gave no answer to whether this tool may {doing}: {error}")
 }
 
+/// What agents rank for, as a justification says it: the psyop, and the
+/// stage, where a stage is run.
+pub fn purpose(psyop: &str, stage: Option<u64>) -> String {
+    match stage {
+        Some(stage) => format!("the psyop `{psyop}`, stage {stage}"),
+        None => format!("the psyop `{psyop}`"),
+    }
+}
+
 /// The lists that find `agents`: rule 5. None where it names none.
 fn agent_lists(agents: &Agents) -> Vec<list::client::request::Filter> {
     let mut lists = Vec::new();
@@ -181,9 +190,9 @@ pub struct Decisions {
 impl Decisions {
     /// The agents one civilization has that pass `filter`: this one, or
     /// with `relay`, another.
-    async fn listed(&self, client: &Client, relay: Option<Relay>, filter: list::client::request::Filter) -> Result<Vec<StructuredDecisionAgent>, String> {
+    async fn listed(&self, client: &Client, purpose: &str, relay: Option<Relay>, filter: list::client::request::Filter) -> Result<Vec<StructuredDecisionAgent>, String> {
         const DOING: &str = "list the agents that may be asked";
-        let request = list::client::request::Frame { justification: Some("To find the agents that may rank posts for a psyop.".to_string()), relay: relay.clone(), filter, count: None };
+        let request = list::client::request::Frame { justification: Some(format!("To find the agents that may rank posts for {purpose}.")), relay: relay.clone(), filter, count: None };
         let (mut stream, _cancel) = self
             .civilization
             .open(client, "the list of agents", |handle| {
@@ -209,9 +218,9 @@ impl Decisions {
 
     /// This civilization's records of the other civilizations that pass
     /// `filter`, by id: rule 6.
-    async fn civilizations(&self, client: &Client, filter: civilizations::list::client::request::Filter) -> Result<Vec<civilizations::CivilizationId>, String> {
+    async fn civilizations(&self, client: &Client, purpose: &str, filter: civilizations::list::client::request::Filter) -> Result<Vec<civilizations::CivilizationId>, String> {
         const DOING: &str = "list the other civilizations whose agents may be asked";
-        let request = civilizations::list::client::request::Frame { justification: Some("To find the civilizations whose agents may rank posts for a psyop.".to_string()), relay: None, filter, count: None };
+        let request = civilizations::list::client::request::Frame { justification: Some(format!("To find the civilizations whose agents may rank posts for {purpose}.")), relay: None, filter, count: None };
         let (mut stream, _cancel) = self
             .civilization
             .open(client, "the list of civilizations", |handle| {
@@ -236,15 +245,16 @@ impl Decisions {
     }
 
     /// The agents that may be asked, as the civilizations have them now:
-    /// rules 5 and 6.
-    pub async fn structured_decision_agents(&self, client: &Client, own: &Own) -> Result<Reached, String> {
+    /// rules 5 and 6. `purpose` is what they may rank for, for whoever
+    /// authorizes it: see [`purpose`].
+    pub async fn structured_decision_agents(&self, client: &Client, own: &Own, purpose: &str) -> Result<Reached, String> {
         #[cfg(test)]
         if let Some(fake) = &self.fake {
-            return fake.reached();
+            return fake.reached(purpose);
         }
         let mut reached = Reached::default();
         for filter in agent_lists(&own.structured_decision_agents) {
-            for agent in self.listed(client, None, filter).await? {
+            for agent in self.listed(client, purpose, None, filter).await? {
                 // One may be listed, and carry a tag as well.
                 if !reached.agents.iter().any(|known| known.template == agent.template && known.index == agent.index) {
                     reached.agents.push(agent);
@@ -253,7 +263,7 @@ impl Decisions {
         }
         let mut others: Vec<civilizations::CivilizationId> = Vec::new();
         for filter in civilization_lists(&own.structured_decision_civilizations) {
-            match self.civilizations(client, filter).await {
+            match self.civilizations(client, purpose, filter).await {
                 Ok(ids) => {
                     for id in ids {
                         if !others.contains(&id) {
@@ -267,7 +277,7 @@ impl Decisions {
         for id in others {
             let relay = Relay(vec![id]);
             // Whatever it shows this civilization's account there.
-            match self.listed(client, Some(relay.clone()), list::client::request::Filter::default()).await {
+            match self.listed(client, purpose, Some(relay.clone()), list::client::request::Filter::default()).await {
                 Ok(agents) => reached.agents.extend(agents),
                 Err(why) => reached.unreached.push(Unreached { route: Some(routed(Some(&relay))), why: format!("the civilization {id}: {why}") }),
             }
@@ -276,16 +286,17 @@ impl Decisions {
     }
 
     /// Put a decision, `content` its prompt, to `agent`, and wait for
-    /// its answer: rules 1 to 4.
-    pub async fn decide(&self, client: &Client, agent: &Whom, content: Vec<ContentBlock>, questions: Vec<Question>) -> Result<Answers, String> {
+    /// its answer: rules 1 to 4. `purpose` is what it ranks for, for
+    /// whoever authorizes it: see [`purpose`].
+    pub async fn decide(&self, client: &Client, purpose: &str, agent: &Whom, content: Vec<ContentBlock>, questions: Vec<Question>) -> Result<Answers, String> {
         #[cfg(test)]
         if let Some(fake) = &self.fake {
-            return fake.decide(agent, content, questions);
+            return fake.decide(purpose, agent, content, questions);
         }
         use message::server::response::Frame;
         // Rule 1.
         const DOING: &str = "put a decision to that agent";
-        let request = message::client::request::Frame { justification: Some("To have this agent rank posts for a psyop.".to_string()), agent: reference::Agent::TemplateIndex { template: agent.template.clone(), index: agent.index }, message: message::client::request::Message::StructuredDecisions { content, questions }, watch: Some(true), relay: agent.route() };
+        let request = message::client::request::Frame { justification: Some(format!("To have this agent rank posts for {purpose}.")), agent: reference::Agent::TemplateIndex { template: agent.template.clone(), index: agent.index }, message: message::client::request::Message::StructuredDecisions { content, questions }, watch: Some(true), relay: agent.route() };
         let (mut stream, _cancel) = self
             .civilization
             .open(client, "the decision", |handle| {
@@ -350,13 +361,18 @@ pub mod fake {
         pub unlisted: watch::Sender<Option<String>>,
         /// Every decision put, in order.
         pub put: watch::Sender<Vec<Put>>,
+        /// What each was put for, in the same order.
+        pub put_for: watch::Sender<Vec<String>>,
+        /// What the agents were listed for, each time they were.
+        pub listed_for: watch::Sender<Vec<String>>,
         /// How decisions are answered. With none, they are refused.
         pub decider: watch::Sender<Option<Decider>>,
     }
 
     impl Fake {
         /// The agents that may be asked, as the test says.
-        pub fn reached(&self) -> Result<Reached, String> {
+        pub fn reached(&self, purpose: &str) -> Result<Reached, String> {
+            self.listed_for.send_modify(|listed| listed.push(purpose.to_string()));
             if let Some(why) = self.unlisted.borrow().clone() {
                 return Err(why);
             }
@@ -364,7 +380,8 @@ pub mod fake {
         }
 
         /// A decision: rules 2 and 3.
-        pub fn decide(&self, agent: &Whom, content: Vec<ContentBlock>, questions: Vec<Question>) -> Result<Answers, String> {
+        pub fn decide(&self, purpose: &str, agent: &Whom, content: Vec<ContentBlock>, questions: Vec<Question>) -> Result<Answers, String> {
+            self.put_for.send_modify(|put| put.push(purpose.to_string()));
             let decider = self.decider.borrow().clone();
             let answered = match decider {
                 Some(decider) => decider(&questions),

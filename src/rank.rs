@@ -143,7 +143,7 @@ fn numbers(answer: &Value, name: &str) -> Option<Vec<f64>> {
 }
 
 /// Rule 2: the posts, each scored by which level it was said to be.
-async fn levelled(state: &State, decision: &StructuredDecision, posts: &[Post]) -> Result<Vec<Scored>, String> {
+async fn levelled(state: &State, purpose: &str, decision: &StructuredDecision, posts: &[Post]) -> Result<Vec<Scored>, String> {
     let levels = decision.levels.clone().unwrap_or_default();
     let batch = usize::try_from(decision.batch.unwrap_or(BATCH)).unwrap_or(1).max(1);
     let mut scored = Vec::with_capacity(posts.len());
@@ -152,7 +152,7 @@ async fn levelled(state: &State, decision: &StructuredDecision, posts: &[Post]) 
         for post in chunk {
             questions.push(Question::Score { id: post.id.clone(), instructions: shown(state, decision, post).await, levels: levels.iter().map(|level| vec![ContentBlock::text(level.clone())]).collect() });
         }
-        let answers = state.decisions.decide(&state.client, &decision.agent, vec![ContentBlock::text(decision.instructions.clone())], questions).await?;
+        let answers = state.decisions.decide(&state.client, purpose, &decision.agent, vec![ContentBlock::text(decision.instructions.clone())], questions).await?;
         for post in chunk {
             // Rule 5.
             let answer = answers.get(&post.id).ok_or_else(|| format!("the agent answered the decision and left out the post {}", post.id))?;
@@ -170,7 +170,7 @@ async fn levelled(state: &State, decision: &StructuredDecision, posts: &[Post]) 
 
 /// Rules 3 and 4: the posts, each scored by how it was chosen among
 /// its pools.
-async fn rank(state: &State, decision: &StructuredDecision, posts: &[Post]) -> Result<Vec<Scored>, String> {
+async fn rank(state: &State, purpose: &str, decision: &StructuredDecision, posts: &[Post]) -> Result<Vec<Scored>, String> {
     let pool = usize::try_from(decision.pool.unwrap_or(POOL)).unwrap_or(2).max(2);
     // A post alone is chosen, whoever is asked.
     if posts.len() < 2 {
@@ -195,7 +195,7 @@ async fn rank(state: &State, decision: &StructuredDecision, posts: &[Post]) -> R
             questions.push(Question::Choice { id: index.to_string(), instructions: vec![ContentBlock::text("Which one?")], options });
             start += size;
         }
-        let answers = state.decisions.decide(&state.client, &decision.agent, vec![ContentBlock::text(decision.instructions.clone())], questions).await?;
+        let answers = state.decisions.decide(&state.client, purpose, &decision.agent, vec![ContentBlock::text(decision.instructions.clone())], questions).await?;
         let mut start = 0;
         for (index, size) in sizes.iter().enumerate() {
             // Rule 5.
@@ -231,10 +231,10 @@ pub fn passing(mut scored: Vec<Scored>, threshold: Option<f64>, top: Option<Top>
 type Scores = HashMap<String, f64>;
 
 /// One structured decision's scores of `posts`, by post: rules 2 to 5.
-async fn decided(state: &State, decision: &StructuredDecision, posts: &[Post]) -> Result<Scores, String> {
+async fn decided(state: &State, purpose: &str, decision: &StructuredDecision, posts: &[Post]) -> Result<Scores, String> {
     let scored = match decision.r#type {
-        DecisionType::Score => levelled(state, decision, posts).await?,
-        DecisionType::Rank => rank(state, decision, posts).await?,
+        DecisionType::Score => levelled(state, purpose, decision, posts).await?,
+        DecisionType::Rank => rank(state, purpose, decision, posts).await?,
     };
     Ok(scored.into_iter().map(|scored| (scored.post.id, scored.score)).collect())
 }
@@ -264,8 +264,9 @@ pub fn combined(posts: &[Post], answered: &[(f64, Scores)]) -> Vec<f64> {
     scores
 }
 
-/// Run a stage on `posts`: rules 1 to 10.
-pub async fn stage(state: &State, stage: &Stage, posts: Vec<Post>) -> Result<Staged, String> {
+/// Run a stage on `posts`: rules 1 to 10. `purpose` is which it is, as
+/// [`purpose`](crate::decisions::purpose) writes it.
+pub async fn stage(state: &State, purpose: &str, stage: &Stage, posts: Vec<Post>) -> Result<Staged, String> {
     let decisions = &stage.structured_decisions;
     // Rule 1.
     if decisions.is_empty() || posts.is_empty() {
@@ -284,7 +285,7 @@ pub async fn stage(state: &State, stage: &Stage, posts: Vec<Post>) -> Result<Sta
     let asked = agents.iter().map(|(_, theirs)| async move {
         let mut answers = Vec::with_capacity(theirs.len());
         for place in theirs {
-            answers.push((*place, decided(state, &decisions[*place], posts_of).await));
+            answers.push((*place, decided(state, purpose, &decisions[*place], posts_of).await));
         }
         answers
     });
@@ -385,6 +386,11 @@ mod tests {
             let boom = questions.iter().any(|question| matches!(question, Question::Score { levels, .. } if levels.iter().any(|level| level[0].as_text().is_some_and(|text| text.text == "boom"))));
             if boom { Err("the agent would not answer".to_string()) } else { inner(questions) }
         })
+    }
+
+    /// Run a stage of the psyop `t`.
+    async fn stage(state: &State, stage: &Stage, posts: Vec<Post>) -> Result<Staged, String> {
+        super::stage(state, "the psyop `t`, stage 1", stage, posts).await
     }
 
     #[test]

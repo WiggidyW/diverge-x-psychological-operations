@@ -52,6 +52,7 @@ use sqlx::types::Json;
 use tokio::sync::Notify;
 
 use crate::arguments::Mills;
+use crate::decisions::purpose;
 use crate::money::{self, usd};
 use crate::psyops::{self, Kept};
 use crate::rank::{self, Scored};
@@ -149,18 +150,19 @@ fn begun<'a>(state: &'a State, name: &str) -> Result<Running<'a>, String> {
     Ok(Running { state, name: name.to_string(), stop })
 }
 
-/// Rule 11: that every agent the psyop names may be asked now. `begun` is
-/// whether a run of it is.
-async fn allowed(state: &State, kept: &Kept, stop: &Stop, begun: bool) -> Result<(), String> {
+/// Rule 11: that every agent the psyop names may be asked now, before
+/// `stage`, or before the gather, where there is none.
+async fn allowed(state: &State, kept: &Kept, stop: &Stop, stage: Option<u64>) -> Result<(), String> {
     let name = &kept.name;
+    let purpose = purpose(name, stage);
     let strangers = tokio::select! {
-        strangers = psyops::strangers(state, &kept.psyop) => strangers.map_err(|why| format!("the psyop `{name}` is not run: {why}"))?,
+        strangers = psyops::strangers(state, &purpose, &kept.psyop) => strangers.map_err(|why| format!("the psyop `{name}` is not run: {why}"))?,
         () = stop.asked() => return Err("the run was cancelled".to_string()),
     };
     if strangers.is_empty() {
         return Ok(());
     }
-    let run = if begun { ". Its run is kept, and replacing the psyop scraps it: if the agent may be asked again, this same stage runs" } else { "" };
+    let run = if stage.is_some() { ". Its run is kept, and replacing the psyop scraps it: if the agent may be asked again, this same stage runs" } else { "" };
     Err(format!("the psyop `{name}` is not run: {}. Replace it with `set_psyop`, naming agents that `list_structured_decision_agents` answers{run}", psyops::stranger(&strangers)))
 }
 
@@ -234,7 +236,7 @@ pub async fn gather(state: &State, name: &str, timeout: Duration, now: DateTime<
         return Err(format!("a run of the psyop `{name}` is begun, and has gathered: its next step is stage {} of {stages}. Run that with `run_psyop_stage`, or scrap the run with `run_psyop_cancel`", progress.stage + 1));
     }
     let running = begun(state, name)?;
-    allowed(state, &kept, &running.stop, false).await?;
+    allowed(state, &kept, &running.stop, None).await?;
     let work = async {
         let ready = credentials::ready(state, now).await.map_err(|failure| failure.to_string())?;
         // Rule 9: covered before anyone is asked for anything.
@@ -319,11 +321,12 @@ pub async fn stage(state: &State, name: &str, number: u64, now: DateTime<Utc>) -
         return Err(format!("stage {next} of the psyop `{name}` has not run yet, and comes before stage {number}"));
     }
     let running = begun(state, name)?;
-    allowed(state, &kept, &running.stop, true).await?;
+    allowed(state, &kept, &running.stop, Some(number)).await?;
     let given = progress.posts.len();
     let posts: Vec<Post> = progress.posts.iter().map(|scored| scored.post.clone()).collect();
+    let purpose = purpose(name, Some(number));
     let ran = tokio::select! {
-        ran = rank::stage(state, &kept.psyop.stages[progress.stage], posts) => ran,
+        ran = rank::stage(state, &purpose, &kept.psyop.stages[progress.stage], posts) => ran,
         () = running.stop.asked() => Err("the run was cancelled".to_string()),
     };
     let rank::Staged { passed, failed } = match ran {
@@ -462,6 +465,10 @@ mod tests {
             assert_eq!(stage(&state, "eth", 2, at(4)).await, Ok(json!({ "name": "eth", "stage": 2, "of": 2, "given": 3, "passed": 2, "ended": "delivered", "queued": 2, "in_queue": 2, "cost": 0.02 })));
             // Chosen 5, 3 and 2 parts of 10: the best is 1, and the next three fifths of it.
             assert_eq!(queued(&state).await, [("4".to_string(), 1.0), ("3".to_string(), 0.6)]);
+            // Whoever authorizes what was asked is told the psyop, and the stage where one ran.
+            assert_eq!(*fake.listed_for.borrow(), ["the psyop `eth`", "the psyop `eth`", "the psyop `eth`, stage 1", "the psyop `eth`, stage 2"]);
+            let put = fake.put_for.borrow().clone();
+            assert_eq!((put.first().map(String::as_str), put.last().map(String::as_str)), (Some("the psyop `eth`, stage 1"), Some("the psyop `eth`, stage 2")));
             // Rule 6: nothing of the run is kept, and the next begins with a gather.
             let got = psyops::get(&state, "eth").await.expect("a psyop");
             assert_eq!((got.get("progress"), got["last_outcome"]["ended"].clone(), got["last_outcome"]["passed"].clone(), got["last_ran"].clone()), (None, json!("delivered"), json!([3, 2]), json!("2027-01-15T08:00:04Z")));

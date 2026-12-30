@@ -28,7 +28,7 @@ use serde_json::{Map, Value, json};
 use sqlx::types::Json;
 use sqlx::{PgPool, Row as _};
 
-use crate::decisions::{Reached, StructuredDecisionAgent, Whom, routed};
+use crate::decisions::{Reached, StructuredDecisionAgent, Whom, purpose, routed};
 use crate::arguments::Mills;
 use crate::money::{self, usd};
 use crate::page::{self, Asked};
@@ -437,24 +437,25 @@ fn running(state: &State, name: &str) -> bool {
 /// the agent the tool is of. That agent is the one that runs the
 /// stage, and a decision put to it would wait for it to be idle, which
 /// it is not until the stage has answered.
-async fn reached(state: &State) -> Result<Reached, String> {
+async fn reached(state: &State, purpose: &str) -> Result<Reached, String> {
     let own = state.own()?;
-    let mut reached = state.decisions.structured_decision_agents(&state.client, own).await?;
+    let mut reached = state.decisions.structured_decision_agents(&state.client, own, purpose).await?;
     reached.agents.retain(|known| known.relay.is_some() || known.template != own.agent.template || known.index != own.agent.index);
     Ok(reached)
 }
 
 /// The agents `psyop` names that may not be asked, as the civilizations
 /// have them now: rule 2. An error where whether one may be could not be
-/// found out.
-pub async fn strangers<'a>(state: &State, psyop: &'a Psyop) -> Result<Vec<&'a Whom>, String> {
+/// found out. `purpose` is what is asked for, as
+/// [`purpose`](crate::decisions::purpose) writes it.
+pub async fn strangers<'a>(state: &State, purpose: &str, psyop: &'a Psyop) -> Result<Vec<&'a Whom>, String> {
     let (mut strangers, mut unknown): (Vec<&Whom>, Option<String>) = (Vec::new(), None);
     // One that names nobody asks the civilization for nothing.
     if psyop.decisions().next().is_none() {
         return Ok(strangers);
     }
     let unchecked = |why: &str| format!("whether the agents its stages name may be asked could not be checked: {why}");
-    let reached = reached(state).await.map_err(|why| unchecked(&why))?;
+    let reached = reached(state, purpose).await.map_err(|why| unchecked(&why))?;
     for decision in psyop.decisions() {
         let agent = &decision.agent;
         if strangers.contains(&agent) || reached.agents.iter().any(|known| known.is(agent)) {
@@ -490,7 +491,7 @@ pub async fn set(state: &State, name: &str, psyop: Psyop, now: DateTime<Utc>) ->
     named(name)?;
     check(&psyop)?;
     // Rule 2: who its agents are.
-    let strangers = strangers(state, &psyop).await.map_err(|why| format!("the psyop is not set: {why}"))?;
+    let strangers = strangers(state, &purpose(name, None), &psyop).await.map_err(|why| format!("the psyop is not set: {why}"))?;
     if !strangers.is_empty() {
         return Err(format!("the psyop is not set: {}. `list_structured_decision_agents` answers who can be named", stranger(&strangers)));
     }
@@ -576,7 +577,7 @@ pub async fn remove(state: &State, name: &str) -> Result<Value, String> {
 /// the civilizations have them now: this civilization's first, and then each
 /// other civilization's.
 pub async fn structured_decision_agents(state: &State, asked: Asked<'_>) -> Result<Value, String> {
-    let reached = reached(state).await?;
+    let reached = reached(state, "a psyop").await?;
     // An agent's place in the list: its civilization's route, its template, its index.
     let place = |known: &StructuredDecisionAgent| (routed(known.relay.as_ref()), known.template.clone(), known.index);
     let mut all = reached.agents;
